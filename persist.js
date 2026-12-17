@@ -36,8 +36,13 @@ async function turn(args, message, signal, expected, env) {
           id = event.id
           path = event.path
           if (!malformed) console.error('Freehand session', id)
+          if (!malformed && env.FH_CODE_REX && !env.FH_CODE_VIEW_STARTED) {
+            env.FH_CODE_VIEW_STARTED = '1'
+            const {ensureDashboard} = await import('./dashboard.js')
+            ensureDashboard(env.FH_CODE_REX,id).catch(()=>{})
+          }
         }
-        if (event?.type === 'tool_end' && ++calls % 10 === 0 && process.stderr.isTTY)
+        if (event?.type === 'tool_end' && ++calls % 5 === 0)
           console.error('Tools completed this reply:', calls)
         if (event?.type === 'result') {
           if (result) malformed = true

@@ -103,7 +103,14 @@ test('Rex checks actual delivery, rejects false success and pauses remaining wor
       const jobs=['a','b'].map(x=>job(x,x,'echo ok > '+x+' && git add '+x+' && '+commit))
       const good=await swarm(jobs,{session})
       assert.deepEqual(good.map(r=>r.delivery),['verified','verified'],JSON.stringify(good))
-      for (const row of good) await cleanup(row)
+      const remaining = (await rex.panes(session)).blocks.map(b=>b.block_id)
+      for (const row of good) {
+        assert.equal(row.closed,true)
+        assert.ok(!remaining.includes(row.block))
+        assert.equal((await workspace.inspect(row.tree)).head,row.state.head)
+        await cleanup(row)
+        assert.equal(await git('rev-parse',row.tree.branch),row.state.head)
+      }
       for(const bad of [
         job('none','x','true'),
         job('empty','x',commit+' --allow-empty'),
@@ -113,6 +120,8 @@ test('Rex checks actual delivery, rejects false success and pauses remaining wor
         const [row,next]=await swarm([bad,jobs[0]],{session,limit:1})
         assert.equal(row.code,0)
         assert.equal(row.delivery,'rejected')
+        const pane = (await rex.panes(session)).blocks.find(b=>b.block_id===row.block)
+        assert.match(pane.label,/failed/)
         assert.equal(next.status,'skipped')
         await cleanup(row)
       }

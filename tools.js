@@ -59,12 +59,14 @@ export async function call(server, tool, args = {}) {
 
 export const git = (...args) => run('git', args)
 export const rex = {
-  async spawn(session, name, argv, cwd = process.cwd()) {
+  async spawn(session, name, argv, cwd = process.cwd(), title) {
     checkJob({name, argv})
     const result = JSON.parse(await run('rex', ['run', '-s', session, '-c', cwd,
-      '--label', name, '--keep-open', '--focus=false', '--shell=none', '--json', '--', ...argv]))
+      '--label', title || name, '--keep-open', '--focus=false', '--shell=none', '--json', '--', ...argv]))
     const block = result.block_ids?.[0]
     if (!block) throw new Error('Missing Rex block ID')
+    if (title && result.window_id)
+      await run('rex',['window','rename','-s',session,result.window_id,title]).catch(()=>{})
     return block
   },
   async tail(session, block, lines = 20) {
@@ -146,6 +148,11 @@ export async function swarm(jobs, {session, limit = 2, seconds = 300, base = 'HE
   jobs.forEach(checkJob)
   if (new Set(jobs.map(j => j.name)).size !== jobs.length) throw new Error('Duplicate job name')
   await rex.panes(session)
+  if (jobs.some(job=>job.task)) {
+    const {ensureDashboard} = await import('./dashboard.js')
+    const home = process.env.FREEHAND_SESSION
+    await ensureDashboard(session, home && basename(home)).catch(()=>{})
+  }
   const commit = await git('rev-parse', '--verify', '--end-of-options', base + '^{commit}')
   if (!journal && jobs.some(job => job.task)) {
     const root = join(homedir(), '.local', 'share', 'fh-code', 'boards')
@@ -180,7 +187,8 @@ export async function swarm(jobs, {session, limit = 2, seconds = 300, base = 'HE
       if (paused) { await save(row); return row }
       row.status = 'unknown'
       await save(row,'starting')
-      row.block = await rex.spawn(session, name, argv, row.tree.cwd)
+      const title = job.files && ('● '+name+' · '+basename(job.files[0]).slice(0,42))
+      row.block = await rex.spawn(session, name, argv, row.tree.cwd, title)
       await save(row,'running')
       row.code = await exitCode(session, row.block, seconds)
       row.status = row.code === 0 ? 'ok' : 'failed'
@@ -205,17 +213,36 @@ export async function swarm(jobs, {session, limit = 2, seconds = 300, base = 'HE
       row.error = e.message
     }
     await save(row)
+    if (row.delivery === 'verified' && process.env.FH_CODE_KEEP_WORKERS !== '1') {
+      try {
+        await run('rex',['block','close','-s',session,row.block])
+        row.closed = true
+      } catch { row.closed = false }
+      await save(row)
+    }
+    if (job.files && row.block && !row.closed) {
+      const tag = row.status === 'ok' ? '✓' : row.status === 'unknown' ? '?' : '!'
+      const title = tag+' '+row.status+' · '+basename(job.files[0]).slice(0,42)
+      await renameWorker(session,row.block,title).catch(()=>{})
+    }
     return row
   })
+}
+
+async function renameWorker(session,block,title) {
+  const target = (await rex.panes(session)).blocks.find(b=>b.block_id===block)
+  if (!target) return
+  await run('rex',['block','rename','-s',session,block,title])
+  await run('rex',['window','rename','-s',session,target.window_id,title])
 }
 
 // Explicit cleanup. Never force a close, drop a branch or merge changes.
 export async function cleanup(row) {
   if (!['ok','failed'].includes(row.status) || !row.block?.startsWith('block:'))
     throw new Error('Expected a completed swarm job')
-  await exitCode(row.session, row.block, 1)
+  if (!row.closed) await exitCode(row.session, row.block, 1)
   const branch = await workspace.remove(row.tree)
-  await run('rex', ['block','close','-s',row.session,row.block])
+  if (!row.closed) await run('rex', ['block','close','-s',row.session,row.block])
   return branch
 }
 

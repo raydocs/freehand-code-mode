@@ -146,6 +146,21 @@ return rows.map(({name, status, delivery, tree, error}) =>
 - Exact file assignments must be disjoint. A verified delivery requires a nonempty committed diff from the pinned base, allowed paths, clean Git status (excluding ignored files), `git diff --check` and a passing check command. These checks inspect the final diff. They do not sandbox the worker or guarantee correctness. Use trusted checks. They execute in the worker tree under your account.
 - A rejection pauses queued dispatches. Running jobs continue. A timed-out job recovered after exit 0 remains unverified. Review diffs and run integrated tests before accepting changes. The scheduler does not retry, merge, or run commands from a recovery journal.
 
+### Live Rex dashboard
+
+In a local Rex session, an automatic goal opens a background tab called **fh-code · Live**. The tab is reused across waves. Worker window titles include their first assigned file. The live view refreshes from local Freehand metadata and the default wave journals every two seconds, without a model call. It shows the latest lead, worker status, recent tool descriptions, per-session counts, elapsed time and verified commit IDs. These are last recorded states, so a crashed process can look active. Descriptions and filenames can contain project information. Only share a dashboard with people who may see it.
+
+```sh
+fh-code dashboard "$REX_SESSION"
+```
+
+Use Ctrl-C to close just the view. A non-interactive invocation prints one snapshot. Custom journal paths can be viewed separately with `fh-code board`. For an automatic dashboard use the default local Freehand and fh-code directories on the same machine as Rex.
+
+Once a checked worker has exited successfully, passed delivery checks and saved its receipt, fh-code closes its own Rex block. Git branches, worktrees, Freehand session history and journal files stay available. Terminal scrollback disappears with the block. Failed or uncertain jobs remain visible for diagnosis. Commands without delivery checks keep their original window behavior.
+
+- `FH_CODE_KEEP_WORKERS=1` keeps successful worker terminals open.
+- `FH_CODE_DASHBOARD=0` disables automatic dashboard creation.
+
 ### Local board
 
 ```sh
@@ -181,7 +196,7 @@ For real workers substitute a noninteractive command in each job. For example, `
 | `workspace.remove(tree)` | Remove a clean tree and retain its branch. Check for live workers first. |
 | `swarm(jobs, options)` | Set an explicit session. Defaults to two concurrent jobs per batch, 300 seconds per wait and a shared HEAD snapshot. |
 | `recover(journal, seconds)` | Read the latest record per job and recheck unknown blocks without rerunning commands. Defaults to a one-second wait. |
-| `cleanup(row)` | Recheck exit, remove a clean tree and close its block. Retain the branch. |
+| `cleanup(row)` | Remove a clean tree. If the block is still open, verify exit and close it. Retain the branch. |
 
 Read each returned status. A completed batch can include failed commands. Exit zero yields `ok`, other confirmed exits yield `failed`. A wait timeout or uncertain launch yields `unknown`. Setup and inspection errors yield `error`. Uncertainty or infrastructure errors pause new dispatches, marking pending jobs `skipped`. Already running jobs continue. Review changes and test them before merging. No automatic retries, merges or branch deletion.
 

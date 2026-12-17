@@ -37,11 +37,13 @@ for await (const line of createInterface({input:child.stdout})) {
     }
     if (event.type === 'model_call') {
       calls++
+      console.log('●',model,effort || '', '· call',calls,'/ target',maxCalls)
       if (calls > Number(maxCalls)) interrupt('call budget reached')
       // Freehand 0.1.5 saves counters between steps. Never poll the model.
       if (calls > 1 && !stopped) {
         const meta = JSON.parse(readFileSync(join(session,'.state','meta.json'),'utf8'))
         if (!Number.isFinite(meta.output_tokens)) throw Error('Missing output counter')
+        console.log('  Output',meta.output_tokens,'/ target',maxOutput,'· tools',meta.tool_calls ?? 0)
         if (meta.output_tokens >= Number(maxOutput)) interrupt('output budget reached')
       }
     }
