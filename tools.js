@@ -242,3 +242,19 @@ export async function recover(journal, seconds = 1) {
     return row
   })
 }
+
+// Only exposed to a goal with a validated Rex session. Keep the lead's
+// context small and reuse the existing worktree and acceptance checks.
+export async function pair(jobs) {
+  const {FH_CODE_REX:session, FREEHAND_SESSION:home, FH_CODE_MODEL:override} = process.env
+  if (!session || !home) throw Error('pair requires an active fh-code goal with Rex')
+  if (!Array.isArray(jobs) || jobs.length !== 2) throw Error('Expected exactly two jobs')
+  const model = override || JSON.parse(await readFile(join(home,'config.json'),'utf8')).model
+  const wave = jobs.map(({task,files,check}, i) => {
+    if (typeof task !== 'string') throw Error('Each worker needs a task')
+    return {name:'part-'+(i+1), task, files, check, model, effort:'low'}
+  })
+  const rows = await swarm(wave, {session, limit:2, seconds:600})
+  return rows.map(({name,delivery,status,tree,block,changed,error}) =>
+    ({name,delivery,status,branch:tree?.branch,block,changed,error}))
+}

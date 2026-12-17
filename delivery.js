@@ -26,7 +26,7 @@ export function prepare(jobs) {
       'No push or delegation. Stop if blocked. Keep the report short.',
       'Target under ' + maxCalls + ' model calls and ' + maxOutput + ' output tokens.'].join('\n')
     return {...job, argv:[process.execPath, fileURLToPath(new URL('./worker.js', import.meta.url)),
-      model, String(maxCalls), String(maxOutput), prompt]}
+      model, String(maxCalls), String(maxOutput), prompt, job.effort ?? '']}
   })
 }
 

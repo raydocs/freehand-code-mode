@@ -49,7 +49,7 @@ fh-code goal -- "Review the parser and document edge cases."
 
 Goal mode uses the continuation loop below. It encourages working through milestones in one reply and sends only a short reminder on follow-ups. Defaults are 12 replies including the first and 240 minutes, checked between replies. These are ceilings, not token budgets. Use `--max` and `--minutes` before `--` to adjust them.
 
-An optional executable and its arguments after the goal run locally when the model reports completion. Use only trusted repeatable checks in the same directory as the task, including on resume. The command runs directly without a shell, with no stdin or captured output. Exit 0 accepts the result. Exit 1 sends a short repair request. Other failures or a 120-second check timeout stop the loop. Without a check, completion depends on the model. An approval request or missing marker pauses the task as in persist mode. No additional model judges the work.
+An optional executable and its arguments after the goal run locally when the model reports completion. Use only trusted repeatable checks in the same directory as the task, including on resume. The command runs directly without a shell, with no stdin or captured output. Exit 0 accepts the result. Exit 1 sends a short repair request. Other failures or a 120-second check timeout stop the loop. Without a check, completion depends on the model. An approval request or missing marker pauses the task as in persist mode. The local check adds no model call.
 
 ## Continue a long Freehand task
 
@@ -94,15 +94,18 @@ Use `fh-code - [args...]` for stdin or `fh-code file.js [args...]` for a file. E
 
 All helpers are async. Use `freehand mcp list` to discover server names. Each MCP operation still runs the Freehand CLI. A program can reduce model turns while making the same number of tool calls. For a single command, Bash alone is usually simpler.
 
-## Optional Freehand orchestration
+## Automatic orchestration
 
-For independent changes with fast local tests, start from a committed checkout in a local Rex terminal. Check the full session ID against `rex ls --json` first.
+In v0.6, `goal` starts at high effort. The model can finish directly, hand a short plan to low effort, or use a pair of workers in a live Rex session. There is no separate routing model. Start from a committed project checkout.
 
 ```sh
-fh-code goal --model gpt-6.3-astra --swarm "$REX_SESSION" -- "Fix both independent regressions. Review changes locally. Do not push." npm test
+fh-code goal --model gpt-6.3-astra -- "Fix both regressions. Keep changes local." npm test
+fh-code goal --solo -- "Explain the parser design."
 ```
 
-This adds a short instruction to the first goal message only. The lead decides whether to delegate and is asked to keep waves to two jobs, using the named model. This is guidance. A simple goal has no orchestration prompt. Workers consume their own quota. Do not enable delegation when the work depends on a single design decision or when you cannot specify acceptance checks.
+- `FH_EXEC` switches the next reply to low effort. `FH_REVIEW` or a low-effort completion returns to high for review before acceptance. Each handoff uses the same Freehand ID and counts toward the reply cap. The switch happens between CLI replies. No automatic effort switching in plain `freehand`, `persist`, or `goal --solo`.
+- If the inherited `REX_SESSION` resolves, the model can call `pair([{task, files, check}, ...])` for exactly two independent implementation jobs. If unavailable, the lead continues without this helper. To target a specific local session use `--swarm FULL_SESSION_ID` from `rex ls --json`. A bad explicit ID fails early. Use `--solo` to omit delegation guidance and request solo work. These prompts do not sandbox shell access.
+- Each pair starts two fresh low-effort workers using the lead model name on the Rex host's configured Freehand provider. The lead gets compact branch receipts for review. Parallel runs cost extra quota and require a compatible provider and Git configuration. Avoid them on small or coupled tasks. The model decides whether to delegate. The limit is per pair, not per goal.
 
 For direct control use a script like the following with `fh-code - "$REX_SESSION"` in a repository that has these files and tests. Each task uses the configured Freehand provider. Model names alone do not switch providers.
 

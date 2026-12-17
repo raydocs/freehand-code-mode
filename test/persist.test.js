@@ -7,10 +7,10 @@ import {join, resolve} from 'node:path'
 import {tmpdir} from 'node:os'
 import {createServer} from 'node:http'
 
-function fixture(t, script, mode = 'persist') {
+function fixture(t, script, mode = 'persist', extra = {}) {
   const cwd = mkdtempSync(join(tmpdir(),'fh-persist-'))
   t.after(()=>rmSync(cwd,{recursive:true,force:true}))
-  const env = {REX_SERVER:process.env.REX_SERVER,HOME:cwd,PATH:cwd+':'+process.env.PATH,FREEHAND_HOME:join(cwd,'.freehand')}
+  const env = {...extra,REX_SERVER:process.env.REX_SERVER,HOME:cwd,PATH:cwd+':'+process.env.PATH,FREEHAND_HOME:join(cwd,'.freehand')}
   writeFileSync(join(cwd,'freehand'),script,{mode:0o700})
   return (...args)=>promisify(execFile)(process.execPath,[resolve('cli.js'),mode,...args],
     {cwd,env,timeout:10000})
@@ -39,7 +39,7 @@ test('actual Freehand resumes one session against a local streaming endpoint',
     let body=''
     for await (const chunk of req) body+=chunk
     requests.push(JSON.parse(body))
-    const content=requests.length===1?'phase one\nFH_MORE':'verified\nFH_DONE'
+    const content=['phase one\nFH_MORE','verified\nFH_DONE','plan\nFH_EXEC','patched\nFH_DONE','checked\nFH_DONE'][requests.length-1]
     const chunk={id:'fixture',object:'chat.completion.chunk',model:'local',created:1,
       choices:[{index:0,delta:{role:'assistant',content},finish_reason:'stop'}]}
     res.writeHead(200,{'Content-Type':'text/event-stream'})
@@ -48,10 +48,11 @@ test('actual Freehand resumes one session against a local streaming endpoint',
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve))
   t.after(()=>server.close())
   const bin=execFileSync('sh',['-c','command -v freehand'],{encoding:'utf8'}).trim()
-  const run=fixture(t,`#!/bin/sh
+  const script=`#!/bin/sh
 if [ "$1" = "--resume" ]; then exec "${bin}" "$@"; fi
-exec "${bin}" --provider openai-chat --api-base http://127.0.0.1:${server.address().port}/v1 --model local "$@"
-`)
+exec "${bin}" --provider openai-chat --api-base http://127.0.0.1:${server.address().port}/v1 --model gpt-6.3-astra "$@"
+`
+  const run=fixture(t,script)
   const {stdout,stderr}=await run('test-goal')
   assert.equal(stdout,'phase one\nverified\n')
   assert.equal(requests.length,2)
@@ -59,6 +60,12 @@ exec "${bin}" --provider openai-chat --api-base http://127.0.0.1:${server.addres
   const ids=stderr.match(/Freehand session .+/g)
   assert.equal(ids.length,2)
   assert.equal(ids[0],ids[1])
+  const goal=fixture(t,script,'goal')
+  const result=await goal('implement')
+  assert.equal(result.stdout,'checked\n')
+  assert.deepEqual(requests.slice(2).map(x=>x.reasoning_effort),['high','low','high'])
+  assert.match(JSON.stringify(requests.at(-1).messages), /patched/)
+  assert.equal(new Set(result.stderr.match(/Freehand session .+/g)).size,1)
 })
 
 test('an interrupted CLI or a changed session cannot trigger another reply',async t=>{
@@ -99,17 +106,18 @@ console.log(JSON.stringify({type:'result',status:'done',summary:'need permission
   await assert.rejects(run('--','goal','missing-executable'), e=>e.code===2&&!e.stderr.includes('Reply 2'))
 })
 
-test('orchestration guidance is opt-in and tied to a live Rex session',
+test('automatic pair guidance requires a live Rex session and respects --solo',
   {skip:!process.env.TEST_REX}, async t=>{
     const id=JSON.parse(execFileSync('rex',['new','--shell=none','--json','--','/bin/sleep','60'])).session_id
     try {
       const run=fixture(t,`#!/usr/bin/env node
 const msg=require('fs').readFileSync(0,'utf8')
-const uses=msg.includes('return swarm(')&&msg.includes('${id}')&&msg.includes('gpt-6.3-astra')
+const uses=msg.includes('return pair(')&&process.env.FH_CODE_REX==='${id}'
 console.log(JSON.stringify({type:'session',id:'20260101-010101-abcdef'}))
 console.log(JSON.stringify({type:'result',status:'done',summary:(uses?'parallel':'solo')+'\\nFH_DONE'}))
-`,'goal')
-      assert.equal((await run('test')).stdout,'solo\n')
+`,'goal',{REX_SESSION:id})
+      assert.equal((await run('test')).stdout,'parallel\n')
+      assert.equal((await run('--solo','test')).stdout,'solo\n')
       assert.equal((await run('--model','gpt-6.3-astra','--swarm',id,'test')).stdout,'parallel\n')
     } finally { execFileSync('rex',['kill',id]) }
   })

@@ -4,9 +4,13 @@ import { createInterface } from 'node:readline'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-const [model, maxCalls, maxOutput, prompt] = process.argv.slice(2)
-const child = spawn('freehand', ['--model', model, '--json', '-p', '-'], {
-  stdio:['pipe','pipe','inherit']
+const [model, maxCalls, maxOutput, prompt, effort] = process.argv.slice(2)
+const env = {...process.env}
+delete env.FH_CODE_REX
+delete env.FH_CODE_MODEL
+delete env.FREEHAND_SESSION
+const child = spawn('freehand', ['--model', model, ...(effort ? ['--effort', effort] : []), '--json', '-p', '-'], {
+  env, stdio:['pipe','pipe','inherit']
 })
 const close = new Promise(resolve => {
   child.once('error', e => console.error(e.message))
