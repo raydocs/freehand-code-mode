@@ -112,7 +112,7 @@ test('automatic pair guidance requires a live Rex session and respects --solo',
     try {
       const run=fixture(t,`#!/usr/bin/env node
 const msg=require('fs').readFileSync(0,'utf8')
-const uses=msg.includes('return pair(')&&process.env.FH_CODE_REX==='${id}'
+const uses=msg.includes('return dispatch(')&&process.env.FH_CODE_REX==='${id}'
 console.log(JSON.stringify({type:'session',id:'20260101-010101-abcdef'}))
 console.log(JSON.stringify({type:'result',status:'done',summary:(uses?'parallel':'solo')+'\\nFH_DONE'}))
 `,'goal',{REX_SESSION:id})
@@ -121,3 +121,18 @@ console.log(JSON.stringify({type:'result',status:'done',summary:(uses?'parallel'
       assert.equal((await run('--model','gpt-6.3-astra','--swarm',id,'test')).stdout,'parallel\n')
     } finally { execFileSync('rex',['kill',id]) }
   })
+
+test('goal cannot finish until the background receipts have been collected',async t=>{
+  const run=fixture(t,`#!/usr/bin/env node
+const fs=require('fs')
+const msg=fs.readFileSync(0,'utf8')
+fs.mkdirSync('.state',{recursive:true})
+if(msg.includes('return collect() before finishing')) fs.unlinkSync('.state/fh-code-pending')
+else fs.writeFileSync('.state/fh-code-pending','pending')
+console.log(JSON.stringify({type:'session',path:process.cwd(),id:'20260101-010101-abcdef'}))
+console.log(JSON.stringify({type:'result',status:'done',summary:'checked\\nFH_DONE'}))
+`,'goal')
+  const result=await run('finish')
+  assert.match(result.stderr,/Reply 2 of 12/)
+  assert.equal(result.stdout,'checked\n')
+})

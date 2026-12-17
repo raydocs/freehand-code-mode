@@ -96,7 +96,7 @@ All helpers are async. Use `freehand mcp list` to discover server names. Each MC
 
 ## Automatic orchestration
 
-In v0.6, `goal` starts at high effort. The model can finish directly, hand a short plan to low effort, or use a pair of workers in a live Rex session. There is no separate routing model. Start from a committed project checkout.
+`fh-code goal` starts at high effort. The model can finish directly, hand a short plan to low effort, or use a pair of workers in a live Rex session. There is no separate routing model. Start from a committed project checkout.
 
 ```sh
 fh-code goal --model gpt-6.3-astra -- "Fix both regressions. Keep changes local." npm test
@@ -104,8 +104,27 @@ fh-code goal --solo -- "Explain the parser design."
 ```
 
 - `FH_EXEC` switches the next reply to low effort. `FH_REVIEW` or a low-effort completion returns to high for review before acceptance. Each handoff uses the same Freehand ID and counts toward the reply cap. The switch happens between CLI replies. No automatic effort switching in plain `freehand`, `persist`, or `goal --solo`.
-- If the inherited `REX_SESSION` resolves, the model can call `pair([{task, files, check}, ...])` for exactly two independent implementation jobs. If unavailable, the lead continues without this helper. To target a specific local session use `--swarm FULL_SESSION_ID` from `rex ls --json`. A bad explicit ID fails early. Use `--solo` to omit delegation guidance and request solo work. These prompts do not sandbox shell access.
+- If the inherited `REX_SESSION` resolves, the model can call `dispatch([{task, files, check}, ...], sharedNotes)` for exactly two independent implementation jobs. If unavailable, the lead continues without this helper. To target a specific local session use `--swarm FULL_SESSION_ID` from `rex ls --json`. A bad explicit ID fails early. Use `--solo` to omit delegation guidance and request solo work. These prompts do not sandbox shell access.
 - Each pair starts two fresh low-effort workers using the lead model name on the Rex host's configured Freehand provider. The lead gets compact branch receipts for review. Parallel runs cost extra quota and require a compatible provider and Git configuration. Avoid them on small or coupled tasks. The model decides whether to delegate. The limit is per pair, not per goal.
+
+### Overlap work with a worker pair
+
+In a Rex-backed goal, run this inside Freehand with `fh-code -`. Use two independent jobs and a brief optional shared contract (up to 1,200 characters). Shared notes are copied to both prompts. Use them for interface decisions that save repeated exploration. They do not share model memory.
+
+```js
+const jobs = ['parser', 'formatter'].map(name => ({
+  task: 'Fix the failing ' + name + ' regression. No pushes.',
+  files: ['src/' + name + '.js'],
+  check: ['node', '--test', 'test/' + name + '.test.js']
+}))
+return dispatch(jobs, 'Keep the existing parse/format signatures. No new dependencies.')
+```
+
+Dispatch returns a pinned base and journal path after the local coordinator initializes. Do unrelated work in the original checkout, then run `return collect()` in a later `fh-code -` invocation from the same Freehand session. The wait uses filesystem events, with a default of 600 seconds. Give the outer Bash command a longer timeout. Use `collect(0)` for one immediate check. A pending result leaves the wave active. Avoid repeated polling. If no other work is available, `return pair(jobs, sharedNotes)` waits directly.
+
+Only one uncollected background pair is allowed per session. A pending receipt prevents an automatic goal from reporting success. Detached jobs may outlive the lead, including after Ctrl-C. Do not repeat an uncertain launch. If the lead stops, resume the same session. Check the board and Rex before recovery. The private session file `.state/fh-code-pending` points to the directory containing `jobs.jsonl` and, on completion, `result.json`. If the coordinator is lost, use `recover(journal)` and review the original branches. After manually resolving every job, move the stale pointer aside.
+
+A verified receipt includes the base, exact commit and a compact review index. Use `return diffSummary(base, commit)` to index a committed diff yourself. It lists up to 12 files with line counts and, on small text diffs, sampled declarations or test names. For sensitive logic inspect the actual diff. Check for conflicts with work done since the pinned base, integrate reviewed changes and rerun combined tests.
 
 For direct control use a script like the following with `fh-code - "$REX_SESSION"` in a repository that has these files and tests. Each task uses the configured Freehand provider. Model names alone do not switch providers.
 

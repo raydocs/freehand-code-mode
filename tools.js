@@ -136,7 +136,7 @@ async function exitCode(session, block, seconds) {
   return result.exit_code
 }
 
-export async function swarm(jobs, {session, limit = 2, seconds = 300, base = 'HEAD', journal} = {}) {
+export async function swarm(jobs, {session, limit = 2, seconds = 300, base = 'HEAD', journal, onReady} = {}) {
   if (typeof session !== 'string' || !session.trim()) throw new Error('Specify a Rex session')
   if (!Number.isSafeInteger(seconds) || seconds < 1 || seconds > 86400)
     throw new RangeError('Expected 1 to 86400 seconds')
@@ -157,6 +157,7 @@ export async function swarm(jobs, {session, limit = 2, seconds = 300, base = 'HE
     await writeFile(journal, plan.join('\n') + '\n', {flag:'wx', mode:0o600})
     console.error('Board:', journal)
   }
+  onReady?.()
   let pending = Promise.resolve()
   function save(row, phase) {
     if (!journal) return
@@ -245,16 +246,39 @@ export async function recover(journal, seconds = 1) {
 
 // Only exposed to a goal with a validated Rex session. Keep the lead's
 // context small and reuse the existing worktree and acceptance checks.
-export async function pair(jobs) {
+async function planPair(jobs, shared) {
+  if (typeof shared !== 'string' || shared.length > 1200) throw Error('Shared notes must be at most 1200 characters')
   const {FH_CODE_REX:session, FREEHAND_SESSION:home, FH_CODE_MODEL:override} = process.env
   if (!session || !home) throw Error('pair requires an active fh-code goal with Rex')
   if (!Array.isArray(jobs) || jobs.length !== 2) throw Error('Expected exactly two jobs')
   const model = override || JSON.parse(await readFile(join(home,'config.json'),'utf8')).model
   const wave = jobs.map(({task,files,check}, i) => {
     if (typeof task !== 'string') throw Error('Each worker needs a task')
+    if (shared) task += '\nShared contract: ' + shared
     return {name:'part-'+(i+1), task, files, check, model, effort:'low'}
   })
-  const rows = await swarm(wave, {session, limit:2, seconds:600})
-  return rows.map(({name,delivery,status,tree,block,changed,error}) =>
-    ({name,delivery,status,branch:tree?.branch,block,changed,error}))
+  return {wave, session, home}
+}
+
+export async function diffSummary(base, head = 'HEAD') {
+  const {summarize} = await import('./review.js')
+  return summarize(git,base,head)
+}
+
+export async function pair(jobs, shared = '') {
+  const {wave,session,home} = await planPair(jobs, shared)
+  const {receipts, pending} = await import('./batch.js')
+  if (await pending(home)) throw Error('Collect the active wave first')
+  return receipts(await swarm(wave, {session,limit:2,seconds:600}))
+}
+
+export async function dispatch(jobs, shared = '') {
+  const plan = await planPair(jobs,shared)
+  const {launch} = await import('./batch.js')
+  return launch(plan)
+}
+
+export async function collect(seconds = 600) {
+  const {receive} = await import('./batch.js')
+  return receive(process.env.FREEHAND_SESSION, seconds)
 }

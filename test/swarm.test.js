@@ -131,3 +131,22 @@ test('board hides prompt and log text and tolerates a partial write',async t=>{
   assert.deepEqual(rows.map(r=>r.stage),['checking','queued'])
   assert.ok(!JSON.stringify(rows).includes('private'))
 })
+
+test('detached coordinator pins the base while the lead advances HEAD', {skip:!process.env.TEST_REX}, async t=>{
+  await fixture(t)
+  const {launch,receive}=await import('../batch.js')
+  const home = process.cwd()
+  const session = JSON.parse(await run('rex',['new','--shell=none','--json','--','/bin/sleep','90'])).session_id
+  const wave=['first','second'].map(name=>({name,files:[name],check:['/bin/test','-s',name],
+    argv:['/bin/sh','-ec','sleep 1; echo ok > '+name+'; git add '+name+
+      ' && git -c user.name=Test -c user.email=test@example.org commit -qm delivery']}))
+  try {
+    const {base,journal}=await launch({wave,session,home})
+    await git('-c','user.name=Lead','-c','user.email=lead@example.org','commit','--allow-empty','-m','independent work')
+    assert.notEqual(await git('rev-parse','HEAD'),base)
+    const rows=await receive(home,10)
+    assert.deepEqual(rows.map(r=>r.delivery),['verified','verified'])
+    assert.ok(rows.every(r=>r.base===base))
+    for(const row of await recover(journal)) await cleanup(row)
+  } finally { await run('rex',['kill',session]) }
+})

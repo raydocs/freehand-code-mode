@@ -24,7 +24,7 @@ async function turn(args, message, signal, expected, env) {
   signal.addEventListener('abort', interrupt, {once:true})
   child.stdin.on('error', () => {}) // An early CLI exit is checked below.
   child.stdin.end(message)
-  let id, result, malformed = false, calls = 0
+  let id, path, result, malformed = false, calls = 0
   const lines = createInterface({input: child.stdout})
   try {
     const read = async () => {
@@ -34,6 +34,7 @@ async function turn(args, message, signal, expected, env) {
         if (event?.type === 'session') {
           if (id || !idPattern.test(event.id) || (expected && event.id !== expected)) malformed = true
           id = event.id
+          path = event.path
           if (!malformed) console.error('Freehand session', id)
         }
         if (event?.type === 'tool_end' && ++calls % 10 === 0 && process.stderr.isTTY)
@@ -50,7 +51,7 @@ async function turn(args, message, signal, expected, env) {
       throw Error('Invalid or incomplete Freehand events. No retry.')
     if (code !== 0 || !['done','replied'].includes(result.status))
       throw Error('Freehand stopped: ' + result.status + ' ' + result.summary.slice(-600))
-    return {id, summary:result.summary.trim()}
+    return {id, path, summary:result.summary.trim()}
   } finally {
     signal.removeEventListener('abort', interrupt)
   }
@@ -110,7 +111,7 @@ export async function persist(args, goalMode = false) {
   const instruction = (auto ?
     `Finish directly when practical. Stay in scope. Never replay uncertain actions or nest loops.
 End with one marker on its own line: FH_DONE verified, FH_STOP blocked or awaiting permission, FH_MORE progress with next step, FH_EXEC short plan for routine work at low effort, FH_REVIEW back to high for review. Include a short summary.` +
-    (env.FH_CODE_REX ? '\nOnly for two independent changes worth parallel cost, use fh-code - (timeout_s 900): return pair([{task,files,check},...]) with disjoint exact paths and test argv. Workers start at HEAD. Review before integrating.' : '')
+    (env.FH_CODE_REX ? '\nFor two independent changes only: fh-code - with return dispatch([{task,files,check},...],sharedNotes) from HEAD. Use disjoint paths and test argv. Do separate work, then return collect() (timeout_s 900). Inspect sensitive diffs before integrating.' : '')
     : protocol + (values.solo ? '\nWork alone.' : '')) + (check.length ? '\nFinal acceptance command (run by host): ' + JSON.stringify(check) : '')
   const next = goalMode ? 'Continue the goal. Same limits and markers.' :
     'Continue the same goal within its original scope. Verify progress. End with FH_DONE, FH_MORE or FH_STOP.'
@@ -137,12 +138,16 @@ End with one marker on its own line: FH_DONE verified, FH_STOP blocked or awaiti
       const review = effort === 'low' && (marker === 'FH_REVIEW' || marker === 'FH_DONE')
       const text = (execute || review || /^FH_(DONE|MORE|STOP)$/.test(marker)) ? parts.slice(0,-1).join('\n').trim() : reply.summary
       const done = !review && marker === 'FH_DONE' && Boolean(text)
-      if (done && (!check.length || await verify(check, controller.signal))) {
+      const outstanding = done && auto && reply.path && await (await import('./batch.js')).pending(reply.path)
+      if (done && !outstanding && (!check.length || await verify(check, controller.signal))) {
         console.log(text)
         return
       }
       if (controller.signal.aborted) { process.exitCode = 130; return }
-      if (execute || review) {
+      if (outstanding) {
+        console.error('Pending worker receipts:', outstanding)
+        followup = 'Use fh-code - with return collect() before finishing. Inspect results. Never replay a pending job.'
+      } else if (execute || review) {
         effort = execute ? 'low' : 'high'
         followup = execute ? 'Implement the plan. End with FH_REVIEW or FH_STOP.' :
           'Review the changes and verify the goal. Same markers.'

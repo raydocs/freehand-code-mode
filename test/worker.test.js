@@ -53,7 +53,15 @@ else if (args[0]==='run') {
 const fs=require('node:fs')
 if (process.env.FH_CODE_REX || process.env.FREEHAND_SESSION ||
     !process.argv.includes('low') || !process.argv.includes('fixture-model')) process.exit(9)
-const path=fs.readFileSync(0,'utf8').split('\\n')[0]
+const prompt=fs.readFileSync(0,'utf8')
+const path=prompt.split('\\n')[0]
+if (path==='c' || path==='d') {
+  if (!prompt.includes('Shared contract: shared fixture')) process.exit(8)
+  const until=Date.now()+5000
+  while(!fs.existsSync(process.env.HOME+'/release') && Date.now()<until)
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,25)
+  if (!fs.existsSync(process.env.HOME+'/release')) process.exit(7)
+}
 fs.writeFileSync(path,'pass')
 const git=(...argv)=>require('node:child_process').execFileSync('git',argv)
 git('add',path)
@@ -68,5 +76,22 @@ console.log(JSON.stringify({type:'result',status:'done',summary:'private worker 
   const {stdout}=await exec(process.execPath,[resolve('cli.js'),script],opts)
   assert.deepEqual(JSON.parse(stdout).map(r=>r.delivery),['verified','verified'])
   assert.doesNotMatch(stdout,/private worker output/)
+  const invoke=async code=>{
+    await writeFile(script,'return '+code)
+    return JSON.parse((await exec(process.execPath,[resolve('cli.js'),script],opts)).stdout)
+  }
+  const second=['c','d'].map(task=>({task,files:[task],check:['test','-s',task]}))
+  const dispatch='dispatch('+JSON.stringify(second)+',"shared fixture")'
+  const ticket=await invoke(dispatch)
+  assert.match(ticket.journal,/jobs.jsonl$/)
+  assert.equal((await invoke('collect(0)')).status,'pending')
+  await assert.rejects(invoke(dispatch),/active wave/)
+  await writeFile(join(dir,'release'),'ready')
+  const rows=await invoke('collect(8)')
+  assert.deepEqual(rows.map(r=>r.delivery),['verified','verified'])
+  assert.equal(rows[0].base,ticket.base)
+  assert.equal(rows[1].review.files[0].file,'d')
+  assert.equal(rows[0].commit.length,40)
+  await assert.rejects(invoke('collect(0)'),/No pending/)
   assert.equal((await exec('git',['status','--porcelain'],opts)).stdout,'')
 })
