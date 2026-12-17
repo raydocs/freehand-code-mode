@@ -1,0 +1,28 @@
+#!/usr/bin/env node
+import { readFileSync } from 'node:fs'
+import * as tools from './tools.js'
+
+const [file, ...args] = process.argv.slice(2)
+if (!file || ['-h', '--help'].includes(file)) {
+  console.log('fh-code <file.js|-> [args...]  |  fh-code search SERVER [query]\nTrusted local JS with full shell permissions. Return a JSON value.\nAvailable: args, run, search, call, mapLimit, git, rex')
+} else {
+  try {
+    let value
+    if (file === 'search') {
+      if (!args.length) throw new Error('Expected a Freehand MCP server name')
+      value = await tools.search(args[0], args.slice(1).join(' '))
+    } else {
+      const source = readFileSync(file === '-' ? 0 : file, 'utf8')
+      const AsyncFunction = (async () => {}).constructor
+      const execute = new AsyncFunction(...Object.keys(tools), 'args', '"use strict";\n' + source)
+      value = await execute(...Object.values(tools), args)
+    }
+    const json = JSON.stringify(value)
+    if (json === undefined) throw new Error('Return a JSON value from your script')
+    if (Buffer.byteLength(json) > 65536) throw new Error('Result exceeds 64 KiB. Filter it before returning.')
+    console.log(json)
+  } catch (err) {
+    console.error('fh-code:', err?.message ?? String(err))
+    process.exitCode = 1
+  }
+}

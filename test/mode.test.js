@@ -1,0 +1,50 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { resolve, join } from 'node:path'
+import { run, mapLimit } from '../tools.js'
+
+test('stdin program handles argv literally', () => {
+  const value = '$(echo hi) & *'
+  const out = execFileSync(process.execPath, ['cli.js','-',value],
+    {input:'return await run(process.execPath, ["-p", "process.argv[1]", args[0]])'})
+  assert.equal(JSON.parse(out), value)
+})
+test('bounded concurrency preserves input order', async () => {
+  let active = 0, peak = 0
+  const out = await mapLimit([30,10,5], 2, async ms => {
+    peak = Math.max(peak, ++active)
+    await new Promise(resolve => setTimeout(resolve, ms))
+    active--
+    return ms
+  })
+  assert.deepEqual(out,[30,10,5])
+  assert.equal(peak,2)
+})
+test('stops scheduling on error', async () => {
+  let attempts = 0
+  await assert.rejects(mapLimit([1,2],1,async () => { attempts++; throw Error('failed') }))
+  assert.equal(attempts,1)
+  await assert.rejects(mapLimit([],0,()=>{}),RangeError)
+})
+test('failed command and timeout propagate', async () => {
+  await assert.rejects(run(process.execPath,['-e','process.exit(7)']),{code:7})
+  await assert.rejects(run(process.execPath,['-e','setInterval(()=>{},1000)'],{timeout:100}),/timed out/)
+})
+test('requires an explicit compact result', async () => {
+  for (const input of ['','return "x".repeat(65537)']) {
+    await assert.rejects(run(process.execPath,['cli.js','-'],{input}),{code:1})
+  }
+})
+test('real Freehand CLI and temporary stdio MCP server', {skip: !process.env.TEST_FREEHAND}, t => {
+  const home = mkdtempSync(join(tmpdir(),'fh-code-'))
+  t.after(()=>rmSync(home,{recursive:true,force:true}))
+  const env = {...process.env, FREEHAND_HOME:home}
+  delete env.FREEHAND_SESSION
+  execFileSync('freehand',['mcp','add','demo','--',process.execPath,resolve('test/server.js')],{env})
+  const cli = (...args) => JSON.parse(execFileSync(process.execPath,['cli.js',...args],{env}))
+  assert.deepEqual(cli('search','demo','DETAIL').map(x=>x.name),['detail'])
+  assert.deepEqual(cli('examples/tickets.js','demo'),['issue 1','issue 2','issue 3'])
+})
