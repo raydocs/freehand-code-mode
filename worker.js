@@ -1,3 +1,4 @@
+import { progress } from './live.js'
 // Invoked in a fresh Rex worktree. No inherited orchestrator conversation.
 import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
@@ -26,6 +27,7 @@ function interrupt(reason) {
 }
 process.on('SIGINT', () => interrupt('interrupted'))
 process.on('SIGTERM', () => interrupt('terminated'))
+const live = progress(process.stdout)
 for await (const line of createInterface({input:child.stdout})) {
   if (stopped) continue
   try {
@@ -36,6 +38,7 @@ for await (const line of createInterface({input:child.stdout})) {
       console.log('Worker session', event.id)
     }
     if (event.type === 'model_call') {
+      live.clear()
       calls++
       console.log('●',model,effort || '', '· call',calls,'/ target',maxCalls)
       if (calls > Number(maxCalls)) interrupt('call budget reached')
@@ -47,9 +50,11 @@ for await (const line of createInterface({input:child.stdout})) {
         if (meta.output_tokens >= Number(maxOutput)) interrupt('output budget reached')
       }
     }
+    live.event(event)
     if (event.type === 'result') result = event
   } catch (err) { interrupt(err.message) }
 }
+live.clear()
 const code = await close
 const u = result?.usage
 if (u) console.log('Usage', JSON.stringify({calls:u.model_calls,input:u.input_tokens,

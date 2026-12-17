@@ -148,7 +148,7 @@ return rows.map(({name, status, delivery, tree, error}) =>
 
 ### Live Rex dashboard
 
-In a local Rex session, an automatic goal opens a background tab called **fh-code · Live**. The tab is reused across waves. Worker window titles include their first assigned file. The live view refreshes from local Freehand metadata and the default wave journals every two seconds, without a model call. It shows the latest lead, worker status, recent tool descriptions, per-session counts, elapsed time and verified commit IDs. These are last recorded states, so a crashed process can look active. Descriptions and filenames can contain project information. Only share a dashboard with people who may see it.
+In a local Rex session, an automatic goal opens a background tab called **fh-code · Live**. The tab is reused across waves. Worker window titles include their first assigned file. The view samples local session metadata, request traces and tool journals about twice a second. It shows the current step, elapsed time, context use and recent tool descriptions. Check marks in the timeline indicate tool exits, not task acceptance. After 90 seconds without an event the spinner changes to a waiting indicator. Logs alone cannot distinguish a long request from a crashed process. Press `w` to see verified commits. Goals and workers also print tool descriptions as they start, with a transient timer on interactive terminals. Monitoring makes no model calls. Descriptions and filenames can contain project information. Only share a dashboard with people who may see it.
 
 ```sh
 fh-code dashboard "$REX_SESSION"

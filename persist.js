@@ -1,3 +1,4 @@
+import { progress } from './live.js'
 import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import { readFileSync } from 'node:fs'
@@ -24,7 +25,8 @@ async function turn(args, message, signal, expected, env) {
   signal.addEventListener('abort', interrupt, {once:true})
   child.stdin.on('error', () => {}) // An early CLI exit is checked below.
   child.stdin.end(message)
-  let id, path, result, malformed = false, calls = 0
+  let id, path, result, malformed = false
+  const live = progress(process.stderr)
   const lines = createInterface({input: child.stdout})
   try {
     const read = async () => {
@@ -42,8 +44,7 @@ async function turn(args, message, signal, expected, env) {
             ensureDashboard(env.FH_CODE_REX,id).catch(()=>{})
           }
         }
-        if (event?.type === 'tool_end' && ++calls % 5 === 0)
-          console.error('Tools completed this reply:', calls)
+        live.event(event)
         if (event?.type === 'result') {
           if (result) malformed = true
           result = event
@@ -58,6 +59,7 @@ async function turn(args, message, signal, expected, env) {
       throw Error('Freehand stopped: ' + result.status + ' ' + result.summary.slice(-600))
     return {id, path, summary:result.summary.trim()}
   } finally {
+    live.clear()
     signal.removeEventListener('abort', interrupt)
   }
 }
