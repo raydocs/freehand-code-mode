@@ -4,25 +4,33 @@ import * as tools from './tools.js'
 
 const [file, ...args] = process.argv.slice(2)
 if (!file || ['-h', '--help'].includes(file)) {
-  console.log('fh-code <file.js|-> [args...]  |  fh-code search SERVER [query]\nTrusted local JS with full shell permissions. Return a JSON value.\nAvailable: args, run, search, call, mapLimit, git, rex, workspace, swarm, recover, cleanup')
+  console.log('fh-code <file.js|-> [args...]  |  fh-code search SERVER [query]\nfh-code check -- COMMAND [ARGS...]  (exit status only, failure tail)\nTrusted local JS with full shell permissions. Return a JSON value.\nAvailable: args, run, search, call, mapLimit, git, rex, workspace, swarm, recover, cleanup')
 } else {
   try {
-    let value
-    if (file === 'search') {
-      if (!args.length) throw new Error('Expected a Freehand MCP server name')
-      value = await tools.search(args[0], args.slice(1).join(' '))
+    if (file === 'check' && args[0] === '--') {
+      const { check } = await import('./check.js')
+      await check(args.slice(1))
     } else {
-      const source = readFileSync(file === '-' ? 0 : file, 'utf8')
-      const AsyncFunction = (async () => {}).constructor
-      const execute = new AsyncFunction(...Object.keys(tools), 'args', '"use strict";\n' + source)
-      value = await execute(...Object.values(tools), args)
+      const value = await executeProgram()
+      const json = JSON.stringify(value)
+      if (json === undefined) throw new Error('Return a JSON value from your script')
+      if (Buffer.byteLength(json) > 65536) throw new Error('Result exceeds 64 KiB. Filter it before returning.')
+      console.log(json)
     }
-    const json = JSON.stringify(value)
-    if (json === undefined) throw new Error('Return a JSON value from your script')
-    if (Buffer.byteLength(json) > 65536) throw new Error('Result exceeds 64 KiB. Filter it before returning.')
-    console.log(json)
   } catch (err) {
     console.error('fh-code:', err?.message ?? String(err))
     process.exitCode = 1
+  }
+}
+
+async function executeProgram() {
+  if (file === 'search') {
+    if (!args.length) throw new Error('Expected a Freehand MCP server name')
+    return tools.search(args[0], args.slice(1).join(' '))
+  } else {
+    const source = readFileSync(file === '-' ? 0 : file, 'utf8')
+    const AsyncFunction = (async () => {}).constructor
+    const execute = new AsyncFunction(...Object.keys(tools), 'args', '"use strict";\n' + source)
+    return execute(...Object.values(tools), args)
   }
 }

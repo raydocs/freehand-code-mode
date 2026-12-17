@@ -48,3 +48,16 @@ test('real Freehand CLI and temporary stdio MCP server', {skip: !process.env.TES
   assert.deepEqual(cli('search','demo','DETAIL').map(x=>x.name),['detail'])
   assert.deepEqual(cli('examples/tickets.js','demo'),['issue 1','issue 2','issue 3'])
 })
+
+test('quiet check drains large streams and forwards argv literally', async () => {
+  const src = `if (process.argv[1] !== '$HOME') process.exit(9)
+    process.stdout.write('x'.repeat(9000000))
+    console.error('warning')`
+  assert.equal(await run(process.execPath,['cli.js','check','--',process.execPath,'-e',src,'$HOME']), 'OK')
+})
+test('quiet check bounds failure output and preserves nonzero status', () => {
+  const src = 'console.log("x".repeat(4000) + " failure"); process.exitCode=7'
+  assert.throws(() => execFileSync(process.execPath,
+    ['cli.js','check','--',process.execPath,'-e',src],{stdio:'pipe'}), e =>
+    e.status===7 && e.stderr.length < 1250 && /failure/.test(e.stderr.toString()))
+})

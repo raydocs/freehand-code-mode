@@ -38,6 +38,10 @@ ln -s "$PWD/skill/freehand-code-mode" "$skills/"
 freehand skills
 ```
 
+## Quiet checks
+
+Run `fh-code check -- npm test` when the command's exit status is sufficient. Success prints only `OK`, suppressing warnings too. Failure preserves nonzero exit codes and shows up to 12 trailing lines (1,200 characters) from stdout and stderr. Earlier errors may be omitted. No log file is created. Run the command directly for full diagnostics or interactive input. Use `freehand stats --by-model` separately for usage.
+
 ## Execution model
 
 **Only run trusted scripts.** This is normal Node.js with your filesystem, environment, credentials and network access. There is no sandbox, permission broker or rollback. Treat MCP results as untrusted data. Use an external sandbox for untrusted code. Keep secrets out of returned values, logs and errors.
