@@ -94,6 +94,48 @@ Use `fh-code - [args...]` for stdin or `fh-code file.js [args...]` for a file. E
 
 All helpers are async. Use `freehand mcp list` to discover server names. Each MCP operation still runs the Freehand CLI. A program can reduce model turns while making the same number of tool calls. For a single command, Bash alone is usually simpler.
 
+## Optional Freehand orchestration
+
+For independent changes with fast local tests, start from a committed checkout in a local Rex terminal. Check the full session ID against `rex ls --json` first.
+
+```sh
+fh-code goal --model gpt-6.3-astra --swarm "$REX_SESSION" -- "Fix both independent regressions. Review changes locally. Do not push." npm test
+```
+
+This adds a short instruction to the first goal message only. The lead decides whether to delegate and is asked to keep waves to two jobs, using the named model. This is guidance. A simple goal has no orchestration prompt. Workers consume their own quota. Do not enable delegation when the work depends on a single design decision or when you cannot specify acceptance checks.
+
+For direct control use a script like the following with `fh-code - "$REX_SESSION"` in a repository that has these files and tests. Each task uses the configured Freehand provider. Model names alone do not switch providers.
+
+```js
+const jobs = ['parser', 'formatter'].map(name => ({
+  name, model: 'gpt-6.3-astra',
+  task: 'Fix the existing failing regression in ' + name + '. No pushes.',
+  files: ['src/' + name + '.js'],
+  check: ['node', '--test', 'test/' + name + '.test.js'],
+  maxCalls: 12, maxOutput: 6000
+}))
+const rows = await swarm(jobs, {session: args[0], limit: 2, seconds: 600})
+return rows.map(({name, status, delivery, tree, error}) =>
+  ({name, status, delivery, branch:tree?.branch, error}))
+```
+
+- `task` starts a fresh Freehand CLI with a focused brief. Default targets per worker are 12 model calls and 6,000 generated tokens. The wrapper requests interruption when a new call starts over budget, using Freehand 0.1.5 events and local counters. Requests in flight can exceed these soft limits. Input tokens, wall time and charges are not capped. Usage appears in the worker terminal on normal completion.
+- For other CLIs use `argv` instead of `task` and set limits in that CLI. Adding both `files` and `check` opts into the same delivery checks. Plain commands retain exit-code semantics.
+- Exact file assignments must be disjoint. A verified delivery requires a nonempty committed diff from the pinned base, allowed paths, clean Git status (excluding ignored files), `git diff --check` and a passing check command. These checks inspect the final diff. They do not sandbox the worker or guarantee correctness. Use trusted checks. They execute in the worker tree under your account.
+- A rejection pauses queued dispatches. Running jobs continue. A timed-out job recovered after exit 0 remains unverified. Review diffs and run integrated tests before accepting changes. The scheduler does not retry, merge, or run commands from a recovery journal.
+
+### Local board
+
+```sh
+fh-code board /path/to/jobs.jsonl --follow
+```
+
+A wave with a Freehand task automatically creates a private journal under `~/.local/share/fh-code/boards/` unless you specify `journal`. The swarm command prints the path to stderr. For a known location, pass an unused absolute path in the options. Plain argv jobs require an explicit journal to enable the board.
+
+The board shows names, assigned paths, stages, exit codes and delivery statuses. It reads recorded state and listens for filesystem events. It sends no prompts and does not call models. Remove `--follow` for a snapshot. If the coordinator exits unexpectedly the last recorded stage can be stale. Stop the viewer with Ctrl-C and use recovery to check Rex. Keep journals private as they can include local errors.
+
+The design borrows separate briefs and visible handoffs from [Antigravity Swarm](https://antigravity.google/docs/swarm/). This board is read-only. Local checks screen submissions before lead review. There is no resident monitor agent or messaging loop.
+
 ## Parallel jobs with Rex
 
 Use a **local** Rex server on the same filesystem. The example starts two syntax checks on separate branches at the same commit. It makes no model calls. Pick an existing session from `rex ls --json` and run from this checkout.

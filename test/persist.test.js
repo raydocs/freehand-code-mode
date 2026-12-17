@@ -10,7 +10,7 @@ import {createServer} from 'node:http'
 function fixture(t, script, mode = 'persist') {
   const cwd = mkdtempSync(join(tmpdir(),'fh-persist-'))
   t.after(()=>rmSync(cwd,{recursive:true,force:true}))
-  const env = {HOME:cwd,PATH:cwd+':'+process.env.PATH,FREEHAND_HOME:join(cwd,'.freehand')}
+  const env = {REX_SERVER:process.env.REX_SERVER,HOME:cwd,PATH:cwd+':'+process.env.PATH,FREEHAND_HOME:join(cwd,'.freehand')}
   writeFileSync(join(cwd,'freehand'),script,{mode:0o700})
   return (...args)=>promisify(execFile)(process.execPath,[resolve('cli.js'),mode,...args],
     {cwd,env,timeout:10000})
@@ -98,3 +98,18 @@ console.log(JSON.stringify({type:'result',status:'done',summary:'need permission
 `,'goal')
   await assert.rejects(run('--','goal','missing-executable'), e=>e.code===2&&!e.stderr.includes('Reply 2'))
 })
+
+test('orchestration guidance is opt-in and tied to a live Rex session',
+  {skip:!process.env.TEST_REX}, async t=>{
+    const id=JSON.parse(execFileSync('rex',['new','--shell=none','--json','--','/bin/sleep','60'])).session_id
+    try {
+      const run=fixture(t,`#!/usr/bin/env node
+const msg=require('fs').readFileSync(0,'utf8')
+const uses=msg.includes('return swarm(')&&msg.includes('${id}')&&msg.includes('gpt-6.3-astra')
+console.log(JSON.stringify({type:'session',id:'20260101-010101-abcdef'}))
+console.log(JSON.stringify({type:'result',status:'done',summary:(uses?'parallel':'solo')+'\\nFH_DONE'}))
+`,'goal')
+      assert.equal((await run('test')).stdout,'solo\n')
+      assert.equal((await run('--model','gpt-6.3-astra','--swarm',id,'test')).stdout,'parallel\n')
+    } finally { execFileSync('rex',['kill',id]) }
+  })

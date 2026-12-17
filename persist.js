@@ -69,9 +69,10 @@ async function verify([file, ...args], signal) {
 
 export async function persist(args, goalMode = false) {
   const usage = goalMode ?
-    'fh-code goal [--resume FULL_ID] [--max 12] [--minutes 240] [--model NAME] -- "goal or -" [CHECK ARG...]' :
+    'fh-code goal [--resume FULL_ID] [--max 12] [--minutes 240] [--model NAME] [--swarm SESSION_ID] -- "goal or -" [CHECK ARG...]' :
     persistUsage
   const {values, positionals} = parseArgs({args, allowPositionals:true, options:{
+    ...(goalMode ? {swarm:{type:'string'}} : {}),
     help:{type:'boolean'}, resume:{type:'string'}, max:{type:'string',default:goalMode?'12':'4'},
     minutes:{type:'string',default:goalMode?'240':'60'}, model:{type:'string'}
   }})
@@ -87,9 +88,19 @@ export async function persist(args, goalMode = false) {
   if (!goal.trim()) throw Error(usage)
   const check = positionals.slice(1)
   if (check.length && !check[0]) throw Error(usage)
+  let delegation = ''
+  if (values.swarm !== undefined) {
+    if (!/^session:[a-f0-9-]{36}$/.test(values.swarm) || !/^[a-zA-Z0-9._/-]+$/.test(values.model || ''))
+      throw Error('Use --model NAME and --swarm with a full Rex session ID')
+    const {rex} = await import('./tools.js')
+    await rex.panes(values.swarm)
+    delegation = `\nDefault solo. Delegate only if independent, testable changes justify parallel cost.
+Use fh-code - with Bash timeout_s 900 and trusted JS: return swarm([{name,task,model:"${values.model}",files,check}],{session:"${values.swarm}",limit:2,seconds:600}).
+At most two small jobs per wave. Supply exact disjoint file arrays, focused briefs with constraints, and independent acceptance argv arrays. Workers start at committed HEAD. Review verified diffs before integrating, test together. Take over rejected work. Never replay unknown jobs.`
+  }
   const instruction = goalMode ? protocol +
     '\nKeep working through milestones without asking to continue. Skip recaps. Use brief progress lines.' +
-    (check.length ? '\nFinal acceptance command (run by host): ' + JSON.stringify(check) : '') : protocol
+    delegation + (check.length ? '\nFinal acceptance command (run by host): ' + JSON.stringify(check) : '') : protocol
   const next = goalMode ? 'Continue the goal. Same limits and markers.' :
     'Continue the same goal within its original scope. Verify progress. End with FH_DONE, FH_MORE or FH_STOP.'
   let followup = next

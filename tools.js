@@ -141,32 +141,63 @@ export async function swarm(jobs, {session, limit = 2, seconds = 300, base = 'HE
   if (!Number.isSafeInteger(seconds) || seconds < 1 || seconds > 86400)
     throw new RangeError('Expected 1 to 86400 seconds')
   if (!Array.isArray(jobs) || !jobs.length) throw new Error('Expected jobs')
+  const {prepare, verifyDelivery} = await import('./delivery.js')
+  jobs = prepare(jobs)
   jobs.forEach(checkJob)
   if (new Set(jobs.map(j => j.name)).size !== jobs.length) throw new Error('Duplicate job name')
   await rex.panes(session)
   const commit = await git('rev-parse', '--verify', '--end-of-options', base + '^{commit}')
-  if (journal) await writeFile(journal, '', {flag:'wx', mode:0o600})
+  if (!journal && jobs.some(job => job.task)) {
+    const root = join(homedir(), '.local', 'share', 'fh-code', 'boards')
+    await mkdir(root, {recursive:true, mode:0o700})
+    journal = join(await mkdtemp(join(root,'wave-')), 'jobs.jsonl')
+  }
+  if (journal) {
+    const plan = jobs.map(({name,files}) => JSON.stringify({name,files,session,status:'queued'}))
+    await writeFile(journal, plan.join('\n') + '\n', {flag:'wx', mode:0o600})
+    console.error('Board:', journal)
+  }
   let pending = Promise.resolve()
-  function save(row) {
+  function save(row, phase) {
     if (!journal) return
-    const line = JSON.stringify(row) + '\n'
+    const line = JSON.stringify({...row,phase}) + '\n'
     pending = pending.then(() => appendFile(journal, line))
     return pending
   }
+  // Worktree creation writes shared Git metadata. Only serialize this step.
+  let setup = Promise.resolve()
   let paused = false
-  return mapLimit(jobs, limit, async ({name, argv}) => {
+  return mapLimit(jobs, limit, async job => {
+    const {name, argv} = job
     const row = {name, session, status: 'skipped'}
+    if (job.files) Object.assign(row, {delivery:'pending', files:job.files})
     if (paused) { await save(row); return row }
     try {
-      row.tree = await workspace.create(name, commit)
+      const created = setup.then(() => paused ? undefined : workspace.create(name, commit))
+      setup = created.then(() => {}, () => { paused = true })
+      row.tree = await created
       if (paused) { await save(row); return row }
       row.status = 'unknown'
-      await save(row)
+      await save(row,'starting')
       row.block = await rex.spawn(session, name, argv, row.tree.cwd)
-      await save(row)
+      await save(row,'running')
       row.code = await exitCode(session, row.block, seconds)
       row.status = row.code === 0 ? 'ok' : 'failed'
       row.state = await workspace.inspect(row.tree)
+      if (job.files && row.code === 0) {
+        await save({...row,status:'unknown'},'checking')
+        try {
+          row.changed = await verifyDelivery(row, job, run)
+          row.delivery = 'verified'
+        } catch (error) {
+          row.status = 'failed'
+          row.error = error.message.slice(-400)
+        }
+      }
+      if (job.files && row.status === 'failed') {
+        row.delivery = 'rejected'
+        paused = true
+      }
     } catch (e) {
       paused = true
       if (row.status !== 'unknown') row.status = 'error'
@@ -202,6 +233,8 @@ export async function recover(journal, seconds = 1) {
       row.status = row.code === 0 ? 'ok' : 'failed'
       delete row.error
       row.state = await workspace.inspect(row.tree)
+      delete row.phase
+      if (row.delivery === 'pending' && row.code === 0) row.status = 'unverified'
     } catch (error) {
       row.error = error.message
       if (row.status !== 'unknown') row.status = 'error'

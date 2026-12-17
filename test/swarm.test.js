@@ -56,7 +56,7 @@ test('real Rex isolates workers, captures failures and retains timed-out blocks'
         {name:'second',argv:['/bin/sh','-c','echo bad; exit 7']}
       ],{session})
       trees.push(a.tree,b.tree)
-      assert.equal(a.status,'ok',JSON.stringify(a))
+      assert.equal(a.status,'ok',JSON.stringify([a,b]))
       assert.equal(b.code,7,JSON.stringify(b))
       assert.equal(b.status,'failed')
       assert.notEqual(a.tree.cwd,b.tree.cwd)
@@ -83,3 +83,51 @@ test('real Rex isolates workers, captures failures and retains timed-out blocks'
       for (const tree of trees) if (tree) await workspace.remove(tree).catch(()=>{})
     }
   })
+
+test('implementation waves reject overlapping ownership before launching', async () => {
+  const job = {name:'a',task:'fix',model:'local',files:['a.js'],check:['true']}
+  await assert.rejects(swarm([job,{...job,name:'b'}],{session:'test'}),/Overlapping/)
+  await assert.rejects(swarm([{...job,files:['../bad']}],{session:'test'}),/relative/)
+  await assert.rejects(swarm([{...job,check:[]}],{session:'test'}),/require/)
+})
+
+test('Rex checks actual delivery, rejects false success and pauses remaining work',
+  {skip: !process.env.TEST_REX},async t=>{
+    await fixture(t)
+    const session=JSON.parse(await run('rex',['new','--shell=none','--json','--','/bin/sleep','90'])).session_id
+    const job=(name,path,command,check=['/bin/test','-f',path])=>({
+      name,files:[path],argv:['/bin/sh','-ec',command],check
+    })
+    const commit='git -c user.email=test@example.org -c user.name=Test commit -qm test'
+    try {
+      const jobs=['a','b'].map(x=>job(x,x,'echo ok > '+x+' && git add '+x+' && '+commit))
+      const good=await swarm(jobs,{session})
+      assert.deepEqual(good.map(r=>r.delivery),['verified','verified'],JSON.stringify(good))
+      for (const row of good) await cleanup(row)
+      for(const bad of [
+        job('none','x','true'),
+        job('empty','x',commit+' --allow-empty'),
+        job('scope','x','touch y && git add y && '+commit),
+        job('broken','x','touch x && git add x && '+commit,['/bin/sh','-c','exit 1'])
+      ]) {
+        const [row,next]=await swarm([bad,jobs[0]],{session,limit:1})
+        assert.equal(row.code,0)
+        assert.equal(row.delivery,'rejected')
+        assert.equal(next.status,'skipped')
+        await cleanup(row)
+      }
+    } finally { await run('rex',['kill',session]) }
+})
+
+test('board hides prompt and log text and tolerates a partial write',async t=>{
+  const {snapshot}=await import('../board.js')
+  await fixture(t)
+  await writeFile('board',[
+    {name:'a',status:'queued'},
+    {name:'b',status:'queued'},
+    {name:'a',phase:'checking',status:'unknown',error:'private text'}
+  ].map(x=>JSON.stringify(x)).join('\n')+'\n{"name":')
+  const rows=snapshot('board')
+  assert.deepEqual(rows.map(r=>r.stage),['checking','queued'])
+  assert.ok(!JSON.stringify(rows).includes('private'))
+})

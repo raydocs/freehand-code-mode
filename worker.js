@@ -1,0 +1,54 @@
+// Invoked in a fresh Rex worktree. No inherited orchestrator conversation.
+import { spawn } from 'node:child_process'
+import { createInterface } from 'node:readline'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+
+const [model, maxCalls, maxOutput, prompt] = process.argv.slice(2)
+const child = spawn('freehand', ['--model', model, '--json', '-p', '-'], {
+  stdio:['pipe','pipe','inherit']
+})
+const close = new Promise(resolve => {
+  child.once('error', e => console.error(e.message))
+  child.once('close', resolve)
+})
+child.stdin.on('error', () => {})
+child.stdin.end(prompt)
+let session, result, calls = 0, stopped
+function interrupt(reason) {
+  if (stopped) return
+  stopped = reason
+  child.kill('SIGINT')
+}
+process.on('SIGINT', () => interrupt('interrupted'))
+process.on('SIGTERM', () => interrupt('terminated'))
+for await (const line of createInterface({input:child.stdout})) {
+  if (stopped) continue
+  try {
+    const event = JSON.parse(line)
+    if (event.type === 'session') {
+      if (event.resumed || session) throw Error('Expected a fresh session')
+      session = event.path
+      console.log('Worker session', event.id)
+    }
+    if (event.type === 'model_call') {
+      calls++
+      if (calls > Number(maxCalls)) interrupt('call budget reached')
+      // Freehand 0.1.5 saves counters between steps. Never poll the model.
+      if (calls > 1 && !stopped) {
+        const meta = JSON.parse(readFileSync(join(session,'.state','meta.json'),'utf8'))
+        if (!Number.isFinite(meta.output_tokens)) throw Error('Missing output counter')
+        if (meta.output_tokens >= Number(maxOutput)) interrupt('output budget reached')
+      }
+    }
+    if (event.type === 'result') result = event
+  } catch (err) { interrupt(err.message) }
+}
+const code = await close
+const u = result?.usage
+if (u) console.log('Usage', JSON.stringify({calls:u.model_calls,input:u.input_tokens,
+  cached:u.cached_tokens,output:u.output_tokens}))
+if (stopped || code !== 0 || !session || !calls || result?.status !== 'done') {
+  console.error(stopped || result?.status || 'Incomplete worker')
+  process.exitCode = 1
+}
