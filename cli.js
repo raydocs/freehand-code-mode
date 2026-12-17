@@ -4,10 +4,13 @@ import * as tools from './tools.js'
 
 const [file, ...args] = process.argv.slice(2)
 if (!file || ['-h', '--help'].includes(file)) {
-  console.log('fh-code <file.js|-> [args...]  |  fh-code search SERVER [query]\nfh-code check -- COMMAND [ARGS...]  (exit status only, failure tail)\nTrusted local JS with full shell permissions. Return a JSON value.\nAvailable: args, run, search, call, mapLimit, git, rex, workspace, swarm, recover, cleanup')
+  console.log('fh-code <file.js|-> [args...]  |  fh-code search SERVER [query]\nfh-code persist --help\nfh-code check -- COMMAND [ARGS...]  (exit status only, failure tail)\nTrusted local JS with full shell permissions. Return a JSON value.\nAvailable: args, run, search, call, mapLimit, git, rex, workspace, swarm, recover, cleanup')
 } else {
   try {
-    if (file === 'check' && args[0] === '--') {
+    if (file === 'persist') {
+      const { persist } = await import('./persist.js')
+      await persist(args)
+    } else if (file === 'check' && args[0] === '--') {
       const { check } = await import('./check.js')
       await check(args.slice(1))
     } else {

@@ -38,6 +38,27 @@ ln -s "$PWD/skill/freehand-code-mode" "$skills/"
 freehand skills
 ```
 
+## Continue a long Freehand task
+
+Run from a separate terminal in the project, outside any agent. Use a concrete goal, acceptance checks and boundaries. Freehand runs with local shell access. Each reply can include many model and tool calls.
+
+```sh
+fh-code persist -- "Fix the failing parser tests. Run npm test. Stay local and do not push."
+fh-code persist --max 6 --minutes 120 --model gpt-6.3-astra -- "Review the parser and verify the fixes."
+```
+
+Use `freehand sessions --all` to find an **idle** session. Use its original project directory. Never submit messages from another client at the same time.
+
+```sh
+fh-code persist --resume FULL_SESSION_ID -- "Continue the existing goal within the original scope."
+```
+
+The wrapper sends the goal over stdin and reads Freehand JSON events. After a normal reply, only an explicit `FH_MORE` final line with a new progress report requests another message to the same ID. An identical report, missing marker, `FH_STOP`, interruption or upstream limit stops continuation. Exit 0 means the model reported `FH_DONE`, 2 means paused, and 1 signals an error. Verify the work independently. The model judges progress and permission needs, so this does not enforce access controls or guarantee completion.
+
+Defaults are four replies total and a 60-minute continuation window. Limits are checked **between** replies. A single reply may run longer and use substantial tokens. Use Ctrl-C to interrupt. There is no daemon, automatic restart after process exit, or change to normal Freehand sessions. You can pipe a goal with `fh-code persist -- -`.
+
+This is a local follow-up loop using Freehand 0.1.5. It does not enable [OpenAI persistent reasoning](https://developers.openai.com/api/docs/guides/persistent-reasoning) or change your plan limits.
+
 ## Quiet checks
 
 Run `fh-code check -- npm test` when the command's exit status is sufficient. Success prints only `OK`, suppressing warnings too. Failure preserves nonzero exit codes and shows up to 12 trailing lines (1,200 characters) from stdout and stderr. Earlier errors may be omitted. No log file is created. Run the command directly for full diagnostics or interactive input. Use `freehand stats --by-model` separately for usage.
