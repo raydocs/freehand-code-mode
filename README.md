@@ -56,6 +56,37 @@ Use `fh-code - [args...]` for stdin or `fh-code file.js [args...]` for a file. E
 
 All helpers are async. Use `freehand mcp list` to discover server names. Each MCP operation still runs the Freehand CLI. A program can reduce model turns while making the same number of tool calls. For a single command, Bash alone is usually simpler.
 
+## Parallel jobs with Rex
+
+Use a **local** Rex server on the same filesystem. The example starts two syntax checks on separate branches at the same commit. It makes no model calls. Pick an existing session from `rex ls --json` and run from this checkout.
+
+```sh
+journal="$(mktemp -d)/checks.jsonl"
+fh-code examples/swarm.js "$REX_SESSION" "$journal"
+fh-code examples/recover.js "$journal"
+# After reviewing both results
+fh-code examples/cleanup.js "$journal" cli tools
+```
+
+For real workers substitute a noninteractive command in each job. For example, `{name:'review', argv:['freehand','-p','Review HEAD for regressions. Do not edit files.']}` uses your configured account and can consume credits. Choose executables available to the Rex server and use absolute paths if needed. Command arguments may be visible to other processes. Never put secrets in them.
+
+| Helper | Behavior |
+| --- | --- |
+| `rex.spawn(session, name, argv, cwd)` | Start a command directly in a retained background terminal. Return its block ID. |
+| `rex.tail(session, block, lines)` | Return the last lines of terminal text. Defaults to 20. |
+| `workspace.create(name, base)` | Create a new branch and worktree from a committed revision. Defaults to HEAD. |
+| `workspace.inspect(tree)` | Report HEAD and whether any changes, untracked or ignored files exist. |
+| `workspace.remove(tree)` | Remove a clean tree and retain its branch. Check for live workers first. |
+| `swarm(jobs, options)` | Set an explicit session. Defaults to two concurrent jobs per batch, 300 seconds per wait and a shared HEAD snapshot. |
+| `recover(journal, seconds)` | Read the latest record per job and recheck unknown blocks without rerunning commands. Defaults to a one-second wait. |
+| `cleanup(row)` | Recheck exit, remove a clean tree and close its block. Retain the branch. |
+
+Read each returned status. A completed batch can include failed commands. Exit zero yields `ok`, other confirmed exits yield `failed`. A wait timeout or uncertain launch yields `unknown`. Setup and inspection errors yield `error`. Uncertainty or infrastructure errors pause new dispatches, marking pending jobs `skipped`. Already running jobs continue. Review changes and test them before merging. No automatic retries, merges or branch deletion.
+
+Set `journal` to a fresh file path to record progress. The file is created exclusively with mode 0600. It contains local paths, IDs, statuses and possible error text. Use only trusted journals. A crash before the block ID is saved needs manual inspection with `rex.panes(session)`. Recovery returns a snapshot and does not update the file or recreate lost terminals. Use `git worktree list` to locate retained trees under `~/.local/share/fh-code/trees` or your chosen `FH_CODE_WORKTREES` directory. Worktrees share Git history and host permissions. Uncommitted files from your original checkout are excluded.
+
+Run `TEST_REX=1 TEST_FREEHAND=1 npm test` to include both integrations. The Rex test creates and retires a dedicated local session.
+
 ## Reproduce the demo
 
 ```sh

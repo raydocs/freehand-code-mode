@@ -1,3 +1,6 @@
+import { mkdir, mkdtemp, realpath, rmdir, writeFile, appendFile, readFile } from 'node:fs/promises'
+import { homedir } from 'node:os'
+import { join, basename } from 'node:path'
 import { execFile } from 'node:child_process'
 
 export function run(file, args = [], { input = '', cwd, timeout = 120000 } = {}) {
@@ -11,6 +14,7 @@ export function run(file, args = [], { input = '', cwd, timeout = 120000 } = {})
       const reason = err.killed ? 'killed or timed out' : String(err.code ?? err.signal)
       const error = new Error(file + ' (' + reason + ') ' + (stderr || stdout).slice(-800))
       error.code = err.code
+      Object.defineProperty(error, 'stdout', {value: stdout})
       reject(error)
     })
     child.stdin.on('error', e => { if (e.code !== 'EPIPE') reject(e) })
@@ -55,6 +59,19 @@ export async function call(server, tool, args = {}) {
 
 export const git = (...args) => run('git', args)
 export const rex = {
+  async spawn(session, name, argv, cwd = process.cwd()) {
+    checkJob({name, argv})
+    const result = JSON.parse(await run('rex', ['run', '-s', session, '-c', cwd,
+      '--label', name, '--keep-open', '--focus=false', '--shell=none', '--json', '--', ...argv]))
+    const block = result.block_ids?.[0]
+    if (!block) throw new Error('Missing Rex block ID')
+    return block
+  },
+  async tail(session, block, lines = 20) {
+    if (!Number.isSafeInteger(lines) || lines < 1) throw new RangeError('Invalid lines')
+    const text = await run('rex', ['capture', '-s', session, '-b', block, '--trim', '--unwrap'])
+    return text.split('\n').slice(-lines).join('\n')
+  },
   async panes(session) {
     return JSON.parse(await run('rex', ['block', 'ls', '-s', session, '--json']))
   },
@@ -63,4 +80,132 @@ export const rex = {
     return JSON.parse(await run('rex', ['wait', '-s', session, block, '--for', seconds + 's', '--json'],
       { timeout: (seconds + 5) * 1000 }))
   }
+}
+
+function checkJob({name, argv}) {
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$/.test(name) || typeof name !== 'string')
+    throw new Error('Expected a short alphanumeric job name with optional _ or -')
+  if (!Array.isArray(argv) || !argv[0] || !argv.every(a => typeof a === 'string' && !a.includes('\0')))
+    throw new Error('Expected a command argv array')
+}
+
+export const workspace = {
+  async create(name, base = 'HEAD') {
+    checkJob({name, argv: ['git']})
+    const commit = await git('rev-parse', '--verify', '--end-of-options', base + '^{commit}')
+    const root = process.env.FH_CODE_WORKTREES || join(homedir(), '.local', 'share', 'fh-code', 'trees')
+    await mkdir(root, {recursive:true, mode:0o700})
+    const cwd = await realpath(await mkdtemp(join(root, 'fh-code-' + name + '-')))
+    const branch = 'fh/' + basename(cwd)
+    try {
+      await git('worktree', 'add', '-b', branch, cwd, commit)
+      return {cwd, branch, base: commit}
+    } catch (error) {
+      await rmdir(cwd).catch(() => {})
+      throw error
+    }
+  },
+  async inspect({cwd, branch}) {
+    if (typeof cwd !== 'string' || !branch?.startsWith('fh/fh-code-') ||
+        branch !== 'fh/' + basename(cwd)) throw new Error('Unknown workspace')
+    const actual = await git('-C', cwd, 'branch', '--show-current')
+    if (actual !== branch) throw new Error('Workspace branch changed')
+    const head = await git('-C', cwd, 'rev-parse', 'HEAD')
+    const changes = await git('-C', cwd, 'status', '--porcelain', '--ignored', '-z')
+    return {head, dirty: Boolean(changes)}
+  },
+  async remove(tree) {
+    const state = await workspace.inspect(tree)
+    if (state.dirty) throw new Error('Workspace contains changes or ignored files')
+    await git('worktree', 'remove', tree.cwd)
+    return tree.branch
+  }
+}
+
+// Rex returns nonzero for both failed children and lost waits. Only a
+// structured exit code confirms the child is no longer running.
+async function exitCode(session, block, seconds) {
+  let result
+  try {
+    result = await rex.wait(session, block, seconds)
+  } catch (error) {
+    try { result = JSON.parse(error.stdout) } catch { throw error }
+    if (!Number.isInteger(result?.exit_code)) throw error
+  }
+  if (!Number.isInteger(result?.exit_code)) throw new Error('Unknown Rex exit status')
+  return result.exit_code
+}
+
+export async function swarm(jobs, {session, limit = 2, seconds = 300, base = 'HEAD', journal} = {}) {
+  if (typeof session !== 'string' || !session.trim()) throw new Error('Specify a Rex session')
+  if (!Number.isSafeInteger(seconds) || seconds < 1 || seconds > 86400)
+    throw new RangeError('Expected 1 to 86400 seconds')
+  if (!Array.isArray(jobs) || !jobs.length) throw new Error('Expected jobs')
+  jobs.forEach(checkJob)
+  if (new Set(jobs.map(j => j.name)).size !== jobs.length) throw new Error('Duplicate job name')
+  await rex.panes(session)
+  const commit = await git('rev-parse', '--verify', '--end-of-options', base + '^{commit}')
+  if (journal) await writeFile(journal, '', {flag:'wx', mode:0o600})
+  let pending = Promise.resolve()
+  function save(row) {
+    if (!journal) return
+    const line = JSON.stringify(row) + '\n'
+    pending = pending.then(() => appendFile(journal, line))
+    return pending
+  }
+  let paused = false
+  return mapLimit(jobs, limit, async ({name, argv}) => {
+    const row = {name, session, status: 'skipped'}
+    if (paused) { await save(row); return row }
+    try {
+      row.tree = await workspace.create(name, commit)
+      if (paused) { await save(row); return row }
+      row.status = 'unknown'
+      await save(row)
+      row.block = await rex.spawn(session, name, argv, row.tree.cwd)
+      await save(row)
+      row.code = await exitCode(session, row.block, seconds)
+      row.status = row.code === 0 ? 'ok' : 'failed'
+      row.state = await workspace.inspect(row.tree)
+    } catch (e) {
+      paused = true
+      if (row.status !== 'unknown') row.status = 'error'
+      row.error = e.message
+    }
+    await save(row)
+    return row
+  })
+}
+
+// Explicit cleanup. Never force a close, drop a branch or merge changes.
+export async function cleanup(row) {
+  if (!['ok','failed'].includes(row.status) || !row.block?.startsWith('block:'))
+    throw new Error('Expected a completed swarm job')
+  await exitCode(row.session, row.block, 1)
+  const branch = await workspace.remove(row.tree)
+  await run('rex', ['block','close','-s',row.session,row.block])
+  return branch
+}
+
+// Inspect existing jobs only. Recovery never replays a command.
+export async function recover(journal, seconds = 1) {
+  const rows = new Map()
+  for (const line of (await readFile(journal, 'utf8')).split('\n')) {
+    if (!line) continue
+    const row = JSON.parse(line)
+    rows.set(row.name, row)
+  }
+  return mapLimit([...rows.values()], 4, async row => {
+    if (row.status !== 'unknown' || !row.block) return row
+    try {
+      row.code = await exitCode(row.session, row.block, seconds)
+      row.status = row.code === 0 ? 'ok' : 'failed'
+      delete row.error
+      row.state = await workspace.inspect(row.tree)
+    } catch (error) {
+      row.error = error.message
+      if (row.status !== 'unknown') row.status = 'error'
+    }
+    return row
+  })
 }
