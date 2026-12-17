@@ -87,12 +87,24 @@ Use `fh-code - [args...]` for stdin or `fh-code file.js [args...]` for a file. E
 | `search(server, query)` | List matching MCP schemas by name or description. Cache once per server per invocation. Also available as `fh-code search SERVER [query]`. |
 | `call(server, tool, object)` | Pass JSON through stdin to Freehand. Parse its text as JSON when possible, otherwise return text. |
 | `run(file, argv, {cwd, input, timeout})` | Run an executable without a shell. Return stdout with trailing whitespace trimmed. Defaults to 120000 ms and 8 MiB per stream. Timeout targets the direct child. |
+| `gather(items, fn)` | Independent reads, up to three at once. Returns ordered `values` and zero-based `errors` keyed by failed index. Failed slots are null. Other reads continue. |
 | `mapLimit(items, limit, fn)` | Preserve order, stop scheduling on failure and wait for in-flight tasks. No automatic retries. |
 | `git(...args)` | Shorthand for running Git in the current directory. |
 | `rex.panes(session)` | Read Rex block inventory as JSON. |
 | `rex.wait(session, block, seconds)` | Wait up to 300 seconds by default. Nonzero exits and wait failures reject. A timeout can leave the job running. |
 
 All helpers are async. Use `freehand mcp list` to discover server names. Each MCP operation still runs the Freehand CLI. A program can reduce model turns while making the same number of tool calls. For a single command, Bash alone is usually simpler.
+
+### Independent reads in one turn
+
+```sh
+fh-code - <<'JS'
+return gather(['README.md','package.json','missing.txt'], async path =>
+  (await git('show','HEAD:'+path)).split('\n')[0].slice(0,120))
+JS
+```
+
+Check `errors` even when the script exits successfully. A missing file produces an indexed diagnostic while the other first lines remain available. Follow up only on unresolved items. Keep the callback read-only and filter inside it. Error excerpts may contain private data. Use `mapLimit` when a failure should stop new work.
 
 ## Automatic orchestration
 

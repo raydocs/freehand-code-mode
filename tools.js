@@ -41,6 +41,29 @@ export async function mapLimit(items, limit, fn) {
   return out
 }
 
+// Independent reads only. Preserve partial results without retrying any item.
+export async function gather(items, fn) {
+  if (!Array.isArray(items) || typeof fn !== 'function')
+    throw new TypeError('Expected gather(items, fn)')
+  const errors = {}
+  const values = await mapLimit(items, 3, async (item, index) => {
+    try {
+      const value = await fn(item, index)
+      if (value === undefined) throw Error('Missing return value')
+      return value
+    } catch (err) {
+      const message = String(err?.message ?? err).replace(/[\x00-\x1f\x7f-\x9f]/g,' ').trim()
+      const code = err?.code
+      errors[index] = {
+        code: Number.isInteger(code) ? code : typeof code === 'string' ? code.slice(0,48) : null,
+        message: message.length > 240 ? message.slice(0,120)+'…'+message.slice(-119) : message
+      }
+      return null
+    }
+  })
+  return {values, errors}
+}
+
 const catalog = new Map()
 export async function search(server, query = '') {
   if (!catalog.has(server)) {

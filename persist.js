@@ -116,9 +116,9 @@ export async function persist(args, goalMode = false) {
   }
   let effort = auto ? 'high' : undefined
   const instruction = (auto ?
-    `Finish directly when practical. Stay in scope. Never replay uncertain actions or nest loops.
+    `Finish directly. Batch independent reads with fh-code gather(items, fn). Check errors. Stay in scope. Never replay uncertain actions or nest loops.
 End with one marker on its own line: FH_DONE verified, FH_STOP blocked or awaiting permission, FH_MORE progress with next step, FH_EXEC short plan for routine work at low effort, FH_REVIEW back to high for review. Include a short summary.` +
-    (env.FH_CODE_REX ? '\nFor two independent changes only: fh-code - with return dispatch([{task,files,check},...],sharedNotes) from HEAD. Use disjoint paths and test argv. Do separate work, then return collect() (timeout_s 900). Inspect sensitive diffs before integrating.' : '')
+    (env.FH_CODE_REX ? '\nOnly for two substantial independent changes: fh-code - with return dispatch([{task,files,check},...],sharedNotes) from HEAD. Use disjoint paths and test argv. Work locally, then return collect() once (timeout_s 900). Avoid polling. Inspect sensitive diffs before integrating.' : '')
     : protocol + (values.solo ? '\nWork alone.' : '')) + (check.length ? '\nFinal acceptance command (run by host): ' + JSON.stringify(check) : '')
   const next = goalMode ? 'Continue the goal. Same limits and markers.' :
     'Continue the same goal within its original scope. Verify progress. End with FH_DONE, FH_MORE or FH_STOP.'

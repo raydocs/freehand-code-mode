@@ -61,3 +61,39 @@ test('quiet check bounds failure output and preserves nonzero status', () => {
     ['cli.js','check','--',process.execPath,'-e',src],{stdio:'pipe'}), e =>
     e.status===7 && e.stderr.length < 1250 && /failure/.test(e.stderr.toString()))
 })
+
+test('gather retains independent reads after a failed command, including empty output',async()=>{
+  const input = `return gather(['ok','fail','','last'], async item => {
+    if (item==='fail') return run(process.execPath,['-e','console.error("bad path");process.exit(7)'])
+    return item
+  })`
+  const result=JSON.parse(await run(process.execPath,['cli.js','-'],{input}))
+  assert.deepEqual(result.values,['ok',null,'','last'])
+  assert.deepEqual(Object.keys(result.errors),['1'])
+  assert.equal(result.errors[1].code,7)
+  assert.match(result.errors[1].message,/bad path/)
+})
+
+test('gather bounds concurrency and errors, preserves order and never retries',async()=>{
+  const {gather}=await import('../tools.js')
+  let active=0, peak=0
+  const attempts=[0,0,0,0,0]
+  const {values,errors}=await gather([20,10,5,10,1],async(ms,i)=>{
+    attempts[i]++
+    peak=Math.max(peak,++active)
+    await new Promise(resolve=>setTimeout(resolve,ms))
+    active--
+    if (i===1) throw Error('bad\n'+'x'.repeat(500)+'end')
+    if (i===2) return
+    if (i===3) return null
+    return i
+  })
+  assert.deepEqual(attempts,[1,1,1,1,1])
+  assert.equal(peak,3)
+  assert.deepEqual(values,[0,null,null,null,4])
+  assert.deepEqual(Object.keys(errors),['1','2'])
+  assert.equal(errors[1].message.length,240)
+  assert.match(errors[1].message,/^bad .*end$/)
+  assert.match(errors[2].message,/Missing return/)
+  assert.deepEqual(await gather([],String),{values:[],errors:{}})
+})
