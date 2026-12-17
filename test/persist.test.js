@@ -7,12 +7,12 @@ import {join, resolve} from 'node:path'
 import {tmpdir} from 'node:os'
 import {createServer} from 'node:http'
 
-function fixture(t, script) {
+function fixture(t, script, mode = 'persist') {
   const cwd = mkdtempSync(join(tmpdir(),'fh-persist-'))
   t.after(()=>rmSync(cwd,{recursive:true,force:true}))
   const env = {HOME:cwd,PATH:cwd+':'+process.env.PATH,FREEHAND_HOME:join(cwd,'.freehand')}
   writeFileSync(join(cwd,'freehand'),script,{mode:0o700})
-  return (...args)=>promisify(execFile)(process.execPath,[resolve('cli.js'),'persist',...args],
+  return (...args)=>promisify(execFile)(process.execPath,[resolve('cli.js'),mode,...args],
     {cwd,env,timeout:10000})
 }
 
@@ -71,4 +71,30 @@ if (msg.endsWith('interrupt')) process.exitCode=130
   for(const args of [['interrupt'],['--resume','20260101-010101-aaaaaa','continue']]) {
     await assert.rejects(run(...args),e=>e.code===1&&!e.stderr.includes('Reply 2'))
   }
+})
+
+test('goal retries a failed local check without repeating the goal or logs',async t=>{
+  const run=fixture(t,`#!/usr/bin/env node
+const fs=require('fs')
+const msg=fs.readFileSync(0,'utf8')
+const resumed=process.argv.includes('--resume')
+if (resumed && (msg.includes('original goal') || msg.includes('large log') || !msg.includes('exited 1'))) process.exit(9)
+if (resumed) fs.writeFileSync('fixed','yes')
+console.log(JSON.stringify({type:'session',id:'20260101-010101-abcdef'}))
+const summary=(resumed?'verified':'initial')+'\\nFH_DONE'
+console.log(JSON.stringify({type:'result',status:'done',summary}))
+`, 'goal')
+  const result=await run('--','original goal',process.execPath,'-e',
+    'console.log("large log".repeat(5000));process.exitCode=require("fs").existsSync("fixed")?0:1')
+  assert.equal(result.stdout,'verified\n')
+  assert.match(result.stderr,/Reply 2 of 12/)
+  assert.doesNotMatch(result.stderr,/large log/)
+})
+
+test('goal does not invoke a verifier for blocked work',async t=>{
+  const run=fixture(t,`#!/usr/bin/env node
+console.log(JSON.stringify({type:'session',id:'20260101-010101-abcdef'}))
+console.log(JSON.stringify({type:'result',status:'done',summary:'need permission\\nFH_STOP'}))
+`,'goal')
+  await assert.rejects(run('--','goal','missing-executable'), e=>e.code===2&&!e.stderr.includes('Reply 2'))
 })

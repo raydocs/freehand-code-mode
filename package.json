@@ -1,6 +1,6 @@
 {
   "name": "freehand-code-mode",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "type": "module",
   "description": "Compose Freehand MCP tools and local commands in a single JavaScript step",
   "license": "MIT",

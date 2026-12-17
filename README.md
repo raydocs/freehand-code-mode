@@ -38,6 +38,19 @@ ln -s "$PWD/skill/freehand-code-mode" "$skills/"
 freehand skills
 ```
 
+## One goal, optional local acceptance check
+
+Start in a separate terminal at your project root.
+
+```sh
+fh-code goal -- "Fix parser regressions. Keep changes local." npm test
+fh-code goal -- "Review the parser and document edge cases."
+```
+
+Goal mode uses the continuation loop below. It encourages working through milestones in one reply and sends only a short reminder on follow-ups. Defaults are 12 replies including the first and 240 minutes, checked between replies. These are ceilings, not token budgets. Use `--max` and `--minutes` before `--` to adjust them.
+
+An optional executable and its arguments after the goal run locally when the model reports completion. Use only trusted repeatable checks in the same directory as the task, including on resume. The command runs directly without a shell, with no stdin or captured output. Exit 0 accepts the result. Exit 1 sends a short repair request. Other failures or a 120-second check timeout stop the loop. Without a check, completion depends on the model. An approval request or missing marker pauses the task as in persist mode. No additional model judges the work.
+
 ## Continue a long Freehand task
 
 Run from a separate terminal in the project, outside any agent. Use a concrete goal, acceptance checks and boundaries. Freehand runs with local shell access. Each reply can include many model and tool calls.
