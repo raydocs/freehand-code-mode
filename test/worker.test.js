@@ -95,3 +95,34 @@ console.log(JSON.stringify({type:'result',status:'done',summary:'private worker 
   await assert.rejects(invoke('collect(0)'),/No pending/)
   assert.equal((await exec('git',['status','--porcelain'],opts)).stdout,'')
 })
+
+test('worker surfaces FreeHand 0.2.0 startup_error and captures post-interrupt result usage',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'fh-worker-020-'))
+  t.after(()=>rm(dir,{recursive:true,force:true}))
+  const run=()=>promisify(execFile)(process.execPath,
+    [resolve('worker.js'),'test','1','1000','prompt'],{cwd:dir,env:{PATH:dir+':'+process.env.PATH}})
+
+  await writeFile(join(dir,'freehand'),`#!/usr/bin/env node
+console.log(JSON.stringify({type:'result',status:'error',error_code:'credentials',summary:'Not signed in'}))
+process.exitCode=2
+`,{mode:0o700})
+  await assert.rejects(run(),e=>
+    e.code===1 && e.stderr.includes('error (credentials)') && e.stderr.includes('Not signed in'))
+
+  await writeFile(join(dir,'freehand'),`#!/usr/bin/env node
+const emit = obj => console.log(JSON.stringify(obj))
+emit({type:'session',path:process.cwd(),id:'fixture'})
+emit({type:'model_call'})
+emit({type:'model_call'})
+process.on('SIGINT',()=>{
+  emit({type:'result',status:'interrupted',usage:{model_calls:1,input_tokens:500,cached_tokens:200,output_tokens:123,cost_usd:0.0456}})
+  process.exit(130)
+})
+setInterval(()=>{},1000)
+`,{mode:0o700})
+  await assert.rejects(run(),e=>
+    e.code===1 &&
+    e.stderr.includes('call budget reached') &&
+    e.stdout.includes('"output":123') &&
+    e.stdout.includes('"cost_usd":0.0456'))
+})

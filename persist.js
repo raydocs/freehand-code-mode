@@ -4,7 +4,7 @@ import { createInterface } from 'node:readline'
 import { readFileSync } from 'node:fs'
 import { parseArgs } from 'node:util'
 
-const persistUsage = 'fh-code persist [--resume FULL_ID] [--max 4] [--minutes 60] [--model NAME] -- "goal or -"'
+const persistUsage = 'fh-code persist [--resume FULL_ID] [--max 4] [--minutes 60] [--model NAME] [--effort LEVEL] -- "goal or -"'
 const idPattern = /^\d{8}-\d{6}-[a-f0-9]{6}$/
 const protocol = `Work toward the requested goal and verify it. Stay within the original permissions.
 End your final answer with exactly one separate line:
@@ -53,11 +53,14 @@ async function turn(args, message, signal, expected, env) {
     }
     const [code] = await Promise.all([closed, read()])
     if (signal.aborted) return
-    if (malformed || !id || !result || typeof result.summary !== 'string')
+    if (malformed || !result || typeof result.summary !== 'string')
       throw Error('Invalid or incomplete Freehand events. No retry.')
-    if (code !== 0 || !['done','replied'].includes(result.status))
-      throw Error('Freehand stopped: ' + result.status + ' ' + result.summary.slice(-600))
-    return {id, path, summary:result.summary.trim()}
+    if (code !== 0 || !['done','replied'].includes(result.status)) {
+      const tag = result.error_code ? result.status + ' (' + result.error_code + ')' : result.status
+      throw Error('Freehand stopped: ' + tag + ' ' + result.summary.slice(-600))
+    }
+    if (!id) throw Error('Invalid or incomplete Freehand events. No retry.')
+    return {id, path, summary:result.summary.trim(), usage:result.usage}
   } finally {
     live.clear()
     signal.removeEventListener('abort', interrupt)
@@ -77,12 +80,12 @@ async function verify([file, ...args], signal) {
 
 export async function persist(args, goalMode = false) {
   const usage = goalMode ?
-    'fh-code goal [--resume FULL_ID] [--max 12] [--minutes 240] [--model NAME] [--solo | --swarm SESSION_ID] -- "goal or -" [CHECK ARG...]' :
+    'fh-code goal [--resume FULL_ID] [--max 12] [--minutes 240] [--model NAME] [--effort LEVEL] [--solo | --swarm SESSION_ID] -- "goal or -" [CHECK ARG...]' :
     persistUsage
   const {values, positionals} = parseArgs({args, allowPositionals:true, options:{
     ...(goalMode ? {swarm:{type:'string'},solo:{type:'boolean'}} : {}),
     help:{type:'boolean'}, resume:{type:'string'}, max:{type:'string',default:goalMode?'12':'4'},
-    minutes:{type:'string',default:goalMode?'240':'60'}, model:{type:'string'}
+    minutes:{type:'string',default:goalMode?'240':'60'}, model:{type:'string'}, effort:{type:'string'}
   }})
   if (values.help) return console.log(usage +
     (goalMode ? '\nAuto: high/low handoffs and optional Rex pair. --solo disables both.\nOptional local check: 0 accepts, 1 requests repair, other errors stop. Use repeatable checks only.' : '') + '\nLimits apply between replies. Ctrl-C stops. Use only an idle session.')
@@ -90,6 +93,7 @@ export async function persist(args, goalMode = false) {
   let id = values.resume
   if (!positionals.length || (!goalMode && positionals.length !== 1) || !Number.isInteger(max) || max < 1 || max > 50 ||
       !Number.isInteger(minutes) || minutes < 1 || minutes > 1440 ||
+      (values.effort !== undefined && !/^(low|medium|high|xhigh|max|persistent)$/.test(values.effort)) ||
       (id !== undefined && !idPattern.test(id))) throw Error(usage)
   if (process.env.FREEHAND_SESSION) throw Error('Start persist from a separate terminal outside Freehand.')
   const goal = positionals[0] === '-' ? readFileSync(0,'utf8') : positionals[0]
@@ -114,7 +118,8 @@ export async function persist(args, goalMode = false) {
       console.error('Rex unavailable. Continuing without parallel workers.')
     }
   }
-  let effort = auto ? 'high' : undefined
+  const leadEffort = values.effort ?? (auto ? 'high' : undefined)
+  let effort = leadEffort
   const instruction = (auto ?
     `Finish directly. Batch independent reads with fh-code gather(items, fn). Check errors. Stay in scope. Never replay uncertain actions or nest loops.
 End with one marker on its own line: FH_DONE verified, FH_STOP blocked or awaiting permission, FH_MORE progress with next step, FH_EXEC short plan for routine work at low effort, FH_REVIEW back to high for review. Include a short summary.` +
@@ -139,10 +144,19 @@ End with one marker on its own line: FH_DONE verified, FH_STOP blocked or awaiti
       const reply = await turn(flags, message, controller.signal, id, env)
       if (controller.signal.aborted) { process.exitCode = 130; return }
       id = reply.id
+      const u = reply.usage
+      if (u && Number.isFinite(u.model_calls)) {
+        const inTok = Number.isFinite(u.input_tokens) ? u.input_tokens : 0
+        const caTok = Number.isFinite(u.cached_tokens) ? u.cached_tokens : 0
+        const outTok = Number.isFinite(u.output_tokens) ? u.output_tokens : 0
+        const cachePct = inTok > 0 ? Math.round(100 * caTok / inTok) : 0
+        const cost = Number.isFinite(u.cost_usd) && u.cost_usd > 0 ? ' · $' + u.cost_usd.toFixed(2) : ''
+        console.error(`Usage: ${u.model_calls} calls · ${inTok.toLocaleString('en-US')} in (${cachePct}% cached) · ${outTok.toLocaleString('en-US')} out${cost}`)
+      }
       const parts = reply.summary.split('\n')
       const marker = parts.at(-1).trim()
-      const execute = effort === 'high' && marker === 'FH_EXEC'
-      const review = effort === 'low' && (marker === 'FH_REVIEW' || marker === 'FH_DONE')
+      const execute = auto && effort === leadEffort && leadEffort !== 'low' && leadEffort !== 'persistent' && marker === 'FH_EXEC'
+      const review = auto && effort === 'low' && leadEffort !== 'low' && (marker === 'FH_REVIEW' || marker === 'FH_DONE')
       const text = (execute || review || /^FH_(DONE|MORE|STOP)$/.test(marker)) ? parts.slice(0,-1).join('\n').trim() : reply.summary
       const done = !review && marker === 'FH_DONE' && Boolean(text)
       const outstanding = done && auto && reply.path && await (await import('./batch.js')).pending(reply.path)
@@ -155,7 +169,7 @@ End with one marker on its own line: FH_DONE verified, FH_STOP blocked or awaiti
         console.error('Pending worker receipts:', outstanding)
         followup = 'Use fh-code - with return collect() before finishing. Inspect results. Never replay a pending job.'
       } else if (execute || review) {
-        effort = execute ? 'low' : 'high'
+        effort = execute ? 'low' : leadEffort
         followup = execute ? 'Implement the plan. End with FH_REVIEW or FH_STOP.' :
           'Review the changes and verify the goal. Same markers.'
       } else if (done) {

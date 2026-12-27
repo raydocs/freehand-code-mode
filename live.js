@@ -9,10 +9,33 @@ export function clip(s,limit) {
   }
   return out
 }
+function summarizeCommand(command) {
+  const lines = String(command).split(/\r?\n/)
+  let line = lines.find(l => {
+    const t = l.trim()
+    return t && !t.startsWith('#')
+  }) || ''
+  line = line.replace(/\s*<<-?\s*(?:'[^']*'|"[^"]*"|\S+).*$/, '').trim()
+  line = line.replace(/^cd\s+(?:'[^']*'|"[^"]*"|\S+)\s*(?:&&|;)\s*/, '').trim()
+  line = line
+    .replace(/\b(Bearer|Basic)\s+[^\s'"]+/gi, '$1 ***')
+    .replace(/(\b[A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASS(?:WORD)?|AUTH|COOKIE)[A-Z0-9_]*)=('[^']*'|"[^"]*"|\S+)/gi, '$1=***')
+    .replace(/(--(?:token|api-key|password|secret|auth)[=\s]+)('[^']*'|"[^"]*"|\S+)/gi, '$1***')
+    .replace(/(-H\s+)(?:'((?:Authorization|X-Api-Key|Cookie)\s*:\s*)[^']*'|"((?:Authorization|X-Api-Key|Cookie)\s*:\s*)[^"]*"|((?:Authorization|X-Api-Key|Cookie)\s*:\s*)\S+)/gi,
+      (_, p, h1, h2, h3) => h1 ? `${p}'${h1}***'` : h2 ? `${p}"${h2}***"` : `${p}${h3}***`)
+  return clean(line).slice(0, 120)
+}
 export function description(args) {
   try {
     const data = typeof args==='string' ? JSON.parse(args) : args
-    if (typeof data?.description==='string') return clean(data.description).slice(0,160)
+    if (typeof data?.description==='string') {
+      const text = clean(data.description).slice(0,160)
+      if (text) return text
+    }
+    if (typeof data?.command==='string') {
+      const text = summarizeCommand(data.command)
+      if (text) return text
+    }
   } catch {}
   return '执行工具'
 }
@@ -41,7 +64,7 @@ export function progress(stream) {
       return
     }
     const next=e?.type==='tool_start' ? description(e.args) :
-      ({model_call:'等待模型',tool_end:'整理结果',retry:'重试中',compaction_start:'压缩上下文'})[e?.type]
+      ({model_call:'等待模型',tool_end:'整理结果',retry:'重试中',compaction_start:'压缩上下文',context_edit:'精简上下文',transport_fallback:'切换传输'})[e?.type]
     if (typeof next!=='string') return
     clear()
     if (e.type==='tool_start') stream.write('  ↳ '+next+'\n')

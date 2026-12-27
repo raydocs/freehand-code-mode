@@ -29,7 +29,13 @@ process.on('SIGINT', () => interrupt('interrupted'))
 process.on('SIGTERM', () => interrupt('terminated'))
 const live = progress(process.stdout)
 for await (const line of createInterface({input:child.stdout})) {
-  if (stopped) continue
+  if (stopped) {
+    try {
+      const ev = JSON.parse(line)
+      if (ev?.type === 'result') result = ev
+    } catch {}
+    continue
+  }
   try {
     const event = JSON.parse(line)
     if (event.type === 'session') {
@@ -58,8 +64,11 @@ live.clear()
 const code = await close
 const u = result?.usage
 if (u) console.log('Usage', JSON.stringify({calls:u.model_calls,input:u.input_tokens,
-  cached:u.cached_tokens,output:u.output_tokens}))
+  cached:u.cached_tokens,output:u.output_tokens,
+  ...(Number.isFinite(u.cost_usd) && u.cost_usd > 0 ? {cost_usd: Number(u.cost_usd.toFixed(4))} : {})}))
 if (stopped || code !== 0 || !session || !calls || result?.status !== 'done') {
-  console.error(stopped || result?.status || 'Incomplete worker')
+  const detail = result?.error_code ? result.status + ' (' + result.error_code + ')' : result?.status
+  const msg = stopped || (detail ? detail + (result?.summary ? ': ' + result.summary.slice(-400) : '') : 'Incomplete worker')
+  console.error(msg)
   process.exitCode = 1
 }

@@ -29,14 +29,15 @@ fh-code examples/checks.js cli.js tools.js
 fh-code examples/repo.js
 ```
 
-To let new Freehand sessions discover the helper, optionally install its skill from this checkout.
+Freehand 0.2.0 automatically discovers shared skills in `~/.agents/skills/` (`~/.freehand/skills/` takes precedence). To expose the helper to new Freehand sessions from this checkout:
 
 ```sh
-skills="${FREEHAND_HOME:-$HOME/.freehand}/skills"
-mkdir -p "$skills"
-ln -s "$PWD/skill/freehand-code-mode" "$skills/"
+mkdir -p "$HOME/.agents/skills"
+ln -s "$PWD/skill/freehand-code-mode" "$HOME/.agents/skills/"
 freehand skills
 ```
+
+For an older Freehand release (or an isolated `FREEHAND_HOME`), link into `${FREEHAND_HOME:-$HOME/.freehand}/skills/` instead.
 
 ## One goal, optional local acceptance check
 
@@ -57,7 +58,7 @@ Run from a separate terminal in the project, outside any agent. Use a concrete g
 
 ```sh
 fh-code persist -- "Fix the failing parser tests. Run npm test. Stay local and do not push."
-fh-code persist --max 6 --minutes 120 --model gpt-6.3-astra -- "Review the parser and verify the fixes."
+fh-code persist --max 6 --minutes 120 --model gpt-6.3-astra --effort high -- "Review the parser and verify the fixes."
 ```
 
 Use `freehand sessions --all` to find an **idle** session. Use its original project directory. Never submit messages from another client at the same time.
@@ -70,7 +71,7 @@ The wrapper sends the goal over stdin and reads Freehand JSON events. After a no
 
 Defaults are four replies total and a 60-minute continuation window. Limits are checked **between** replies. A single reply may run longer and use substantial tokens. Use Ctrl-C to interrupt. There is no daemon, automatic restart after process exit, or change to normal Freehand sessions. You can pipe a goal with `fh-code persist -- -`.
 
-This is a local follow-up loop using Freehand 0.1.5. It does not enable [OpenAI persistent reasoning](https://developers.openai.com/api/docs/guides/persistent-reasoning) or change your plan limits.
+This is a local follow-up loop tested with Freehand 0.2.0. It supports passing `--effort LEVEL` (`low`, `medium`, `high`, `xhigh`, `max`, or `persistent` where Freehand supports it) and prints a one-line `Usage:` summary to stderr per reply; it does not change your plan limits.
 
 ## Quiet checks
 
@@ -111,11 +112,11 @@ Check `errors` even when the script exits successfully. A missing file produces 
 `fh-code goal` starts at high effort. The model can finish directly, hand a short plan to low effort, or use a pair of workers in a live Rex session. There is no separate routing model. Start from a committed project checkout.
 
 ```sh
-fh-code goal --model gpt-6.3-astra -- "Fix both regressions. Keep changes local." npm test
+fh-code goal --model gpt-6.3-astra --effort xhigh -- "Fix both regressions. Keep changes local." npm test
 fh-code goal --solo -- "Explain the parser design."
 ```
 
-- `FH_EXEC` switches the next reply to low effort. `FH_REVIEW` or a low-effort completion returns to high for review before acceptance. Each handoff uses the same Freehand ID and counts toward the reply cap. The switch happens between CLI replies. No automatic effort switching in plain `freehand`, `persist`, or `goal --solo`.
+- `FH_EXEC` switches the next reply to low effort (when the lead effort is neither `low` nor `persistent`). `FH_REVIEW` or a low-effort completion returns to the lead effort (`high` by default) for review before acceptance. Each handoff uses the same Freehand ID and counts toward the reply cap. The switch happens between CLI replies. No automatic effort switching in plain `freehand`, `persist`, or `goal --solo`.
 - If the inherited `REX_SESSION` resolves, the model can call `dispatch([{task, files, check}, ...], sharedNotes)` for exactly two independent implementation jobs. If unavailable, the lead continues without this helper. To target a specific local session use `--swarm FULL_SESSION_ID` from `rex ls --json`. A bad explicit ID fails early. Use `--solo` to omit delegation guidance and request solo work. These prompts do not sandbox shell access.
 - Each pair starts two fresh low-effort workers using the lead model name on the Rex host's configured Freehand provider. The lead gets compact branch receipts for review. Parallel runs cost extra quota and require a compatible provider and Git configuration. Avoid them on small or coupled tasks. The model decides whether to delegate. The limit is per pair, not per goal.
 
@@ -153,7 +154,7 @@ return rows.map(({name, status, delivery, tree, error}) =>
   ({name, status, delivery, branch:tree?.branch, error}))
 ```
 
-- `task` starts a fresh Freehand CLI with a focused brief. Default targets per worker are 12 model calls and 6,000 generated tokens. The wrapper requests interruption when a new call starts over budget, using Freehand 0.1.5 events and local counters. Requests in flight can exceed these soft limits. Input tokens, wall time and charges are not capped. Usage appears in the worker terminal on normal completion.
+- `task` starts a fresh Freehand CLI with a focused brief. Default targets per worker are 12 model calls and 6,000 generated tokens. The wrapper requests interruption when a new call starts over budget, using Freehand 0.2.0 events and local counters, and still captures the final `result` usage emitted on interruption. Requests in flight can exceed these soft limits. Input tokens, wall time and charges are not capped. Usage appears in the worker terminal on exit.
 - For other CLIs use `argv` instead of `task` and set limits in that CLI. Adding both `files` and `check` opts into the same delivery checks. Plain commands retain exit-code semantics.
 - Exact file assignments must be disjoint. A verified delivery requires a nonempty committed diff from the pinned base, allowed paths, clean Git status (excluding ignored files), `git diff --check` and a passing check command. These checks inspect the final diff. They do not sandbox the worker or guarantee correctness. Use trusted checks. They execute in the worker tree under your account.
 - A rejection pauses queued dispatches. Running jobs continue. A timed-out job recovered after exit 0 remains unverified. Review diffs and run integrated tests before accepting changes. The scheduler does not retry, merge, or run commands from a recovery journal.

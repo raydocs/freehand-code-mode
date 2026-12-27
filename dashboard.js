@@ -40,9 +40,9 @@ function tail(path, trace=false) {
       try {
         const {ts,kind,args,exit_code,duration_s,killed,turn}=JSON.parse(line)
         if (!Number.isFinite(ts)) continue
-        const last=data.at(-1)
-        if (kind==='tool_result' && last?.kind==='tool_call' && last.turn===turn) {
-          Object.assign(last,{ts,kind,failed:killed || exit_code>0,seconds:duration_s})
+        const open=kind==='tool_result' ? data.findLast(e=>e.kind==='tool_call' && e.turn===turn) : null
+        if (open) {
+          Object.assign(open,{ts,kind,failed:killed || exit_code>0,seconds:duration_s})
         } else data.push({ts,kind,turn,title:kind==='tool_call'?description(args):undefined})
       } catch {}
     }
@@ -77,6 +77,8 @@ function detail(id) {
   if (!m) return {}
   const cfg = load(join(dir,'config.json'))
   return {state:m.status,calls:m.model_calls,tools:m.tool_calls,output:m.output_tokens,
+    cache:m.input_tokens>0 && m.cached_tokens!=null ? Math.round(100*m.cached_tokens/m.input_tokens) : null,
+    cost:m.cost_known && Number.isFinite(m.cost_usd) && m.cost_usd>0 ? m.cost_usd : null,
     elapsed:elapsed(m.status==='running' ? Date.now()/1000-m.t0 : m.elapsed_s),
     model:cfg?.model,context:cfg?.context_window && m.last_context_tokens!=null ?
       Math.round(100*m.last_context_tokens/cfg.context_window) : null,...activity(dir)}
@@ -149,7 +151,10 @@ export function render(rows,{width=96,height=32,color=false,now=Date.now(),expan
       const n=Math.max(0,Math.min(10,Math.round(pct/10)))
       const metrics=[pct!=null?'上下文 '+'━'.repeat(n)+'·'.repeat(10-n)+' '+pct+'%':'',
         r.calls!=null?count(r.calls)+' calls':'',r.tools!=null?count(r.tools)+' tools':'',
-        r.output!=null?count(r.output)+' out':'',w>=94?r.model:'',w>=104?r.elapsed:''].filter(Boolean)
+        r.output!=null?count(r.output)+' out':'',
+        w>=86 && r.cache!=null?'cache '+r.cache+'%':'',
+        w>=86 && r.cost!=null?'$'+r.cost.toFixed(2):'',
+        w>=94?r.model:'',w>=104?r.elapsed:''].filter(Boolean)
       if (metrics.length) lines.push(dim('   '+clip(metrics.join('   '),w-3)))
       if (height>=22) lines.push('')
     }

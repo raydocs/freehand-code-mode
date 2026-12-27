@@ -136,3 +136,51 @@ console.log(JSON.stringify({type:'result',status:'done',summary:'checked\\nFH_DO
   assert.match(result.stderr,/Reply 2 of 12/)
   assert.equal(result.stdout,'checked\n')
 })
+
+test('surfaces FreeHand 0.2.0 startup_error without session and rejects sessionless done',async t=>{
+  const startup=fixture(t,`#!/usr/bin/env node
+console.log(JSON.stringify({type:'result',status:'error',error_code:'credentials',summary:'Missing API key'}))
+process.exitCode=2
+`)
+  await assert.rejects(startup('task'),e=>
+    e.code===1 &&
+    e.stderr.includes('error (credentials)') &&
+    e.stderr.includes('Missing API key') &&
+    !e.stderr.includes('Invalid or incomplete Freehand events'))
+
+  const missingSession=fixture(t,`#!/usr/bin/env node
+console.log(JSON.stringify({type:'result',status:'done',summary:'ok\\nFH_DONE'}))
+`)
+  await assert.rejects(missingSession('task'),e=>
+    e.code===1 && e.stderr.includes('Invalid or incomplete Freehand events'))
+})
+
+test('forwards --effort, logs usage to stderr, and rejects invalid --effort',async t=>{
+  const runPersist=fixture(t,`#!/usr/bin/env node
+const idx=process.argv.indexOf('--effort')
+const eff=idx>=0?process.argv[idx+1]:'none'
+console.log(JSON.stringify({type:'session',id:'20260101-010101-abcdef'}))
+console.log(JSON.stringify({type:'result',status:'done',summary:eff+'\\nFH_DONE',
+  usage:{model_calls:1,input_tokens:1000,cached_tokens:800,output_tokens:50,cost_usd:0.123}}))
+`)
+  const p=await runPersist('--effort','xhigh','task')
+  assert.equal(p.stdout,'xhigh\n')
+  assert.match(p.stderr,/Usage: 1 calls · 1,000 in \(80% cached\) · 50 out · \$0\.12/)
+  await assert.rejects(runPersist('--effort','bogus','task'),e=>e.code===1&&!e.stderr.includes('Reply 1'))
+
+  const runGoal=fixture(t,`#!/usr/bin/env node
+const idx=process.argv.indexOf('--effort')
+const eff=idx>=0?process.argv[idx+1]:'none'
+const resumed=process.argv.includes('--resume')
+console.log(JSON.stringify({type:'session',id:'20260101-010101-abcdef'}))
+let summary='checked:'+eff+'\\nFH_DONE'
+if (!resumed) summary='plan:'+eff+'\\nFH_EXEC'
+else if (eff==='low') summary='patched:'+eff+'\\nFH_REVIEW'
+console.log(JSON.stringify({type:'result',status:'done',summary}))
+`,'goal')
+  const g=await runGoal('--effort','xhigh','task')
+  assert.equal(g.stdout,'checked:xhigh\n')
+  assert.match(g.stderr,/Reply 1 of 12 xhigh/)
+  assert.match(g.stderr,/Reply 2 of 12 low/)
+  assert.match(g.stderr,/Reply 3 of 12 xhigh/)
+})
