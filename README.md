@@ -87,7 +87,7 @@ Use `fh-code - [args...]` for stdin or `fh-code file.js [args...]` for a file. E
 | --- | --- |
 | `search(server, query)` | List matching MCP schemas by name or description. Cache once per server per invocation. Also available as `fh-code search SERVER [query]`. |
 | `call(server, tool, object)` | Pass JSON through stdin to Freehand. Parse its text as JSON when possible, otherwise return text. |
-| `run(file, argv, {cwd, input, timeout})` | Run an executable without a shell. Return stdout with trailing whitespace trimmed. Defaults to 120000 ms and 8 MiB per stream. Timeout targets the direct child. |
+| `run(file, argv, {cwd, input, timeout, env})` | Run an executable without a shell. Return stdout with trailing whitespace trimmed. Defaults to 120000 ms and 8 MiB per stream. Timeout targets the direct child. |
 | `gather(items, fn)` | Independent reads, up to three at once. Returns ordered `values` and zero-based `errors` keyed by failed index. Failed slots are null. Other reads continue. |
 | `mapLimit(items, limit, fn)` | Preserve order, stop scheduling on failure and wait for in-flight tasks. No automatic retries. |
 | `git(...args)` | Shorthand for running Git in the current directory. |
@@ -117,8 +117,8 @@ fh-code goal --solo -- "Explain the parser design."
 ```
 
 - `FH_EXEC` switches the next reply to low effort (when the lead effort is neither `low` nor `persistent`). `FH_REVIEW` or a low-effort completion returns to the lead effort (`high` by default) for review before acceptance. Each handoff uses the same Freehand ID and counts toward the reply cap. The switch happens between CLI replies. No automatic effort switching in plain `freehand`, `persist`, or `goal --solo`.
-- If the inherited `REX_SESSION` resolves, the model can call `dispatch([{task, files, check}, ...], sharedNotes)` for exactly two independent implementation jobs. If unavailable, the lead continues without this helper. To target a specific local session use `--swarm FULL_SESSION_ID` from `rex ls --json`. A bad explicit ID fails early. Use `--solo` to omit delegation guidance and request solo work. These prompts do not sandbox shell access.
-- Each pair starts two fresh low-effort workers using the lead model name on the Rex host's configured Freehand provider. The lead gets compact branch receipts for review. Parallel runs cost extra quota and require a compatible provider and Git configuration. Avoid them on small or coupled tasks. The model decides whether to delegate. The limit is per pair, not per goal.
+- If the inherited `REX_SESSION` resolves, the model can call `dispatch([{task, files, check}, ...], sharedNotes)` for 2–4 independent implementation jobs (at most 2 concurrent workers at a time). Each job accepts optional `maxCalls`, `maxOutput`, and `effort` overrides (defaulting to `low` effort, 12 calls, and 16,000 output tokens). If unavailable, the lead continues without this helper. To target a specific local session use `--swarm FULL_SESSION_ID` from `rex ls --json`. A bad explicit ID fails early. Use `--solo` to omit delegation guidance and request solo work. These prompts do not sandbox shell access.
+- Each wave starts fresh workers (defaulting to low effort) using the lead model name on the Rex host's configured Freehand provider. The lead gets compact branch receipts for review. Parallel runs cost extra quota and require a compatible provider and Git configuration. Avoid them on small or coupled tasks. The model decides whether to delegate. `pair(...)` remains limited to exactly two jobs.
 
 ### Overlap work with a worker pair
 
@@ -147,14 +147,14 @@ const jobs = ['parser', 'formatter'].map(name => ({
   task: 'Fix the existing failing regression in ' + name + '. No pushes.',
   files: ['src/' + name + '.js'],
   check: ['node', '--test', 'test/' + name + '.test.js'],
-  maxCalls: 12, maxOutput: 6000
+  maxCalls: 12, maxOutput: 16000
 }))
 const rows = await swarm(jobs, {session: args[0], limit: 2, seconds: 600})
 return rows.map(({name, status, delivery, tree, error}) =>
   ({name, status, delivery, branch:tree?.branch, error}))
 ```
 
-- `task` starts a fresh Freehand CLI with a focused brief. Default targets per worker are 12 model calls and 6,000 generated tokens. The wrapper requests interruption when a new call starts over budget, using Freehand 0.2.0 events and local counters, and still captures the final `result` usage emitted on interruption. Requests in flight can exceed these soft limits. Input tokens, wall time and charges are not capped. Usage appears in the worker terminal on exit.
+- `task` starts a fresh Freehand CLI with a focused brief. Default targets per worker are 12 model calls and 16,000 generated tokens. The wrapper requests interruption when a new call starts over budget, using Freehand 0.2.0 events and local counters, and still captures the final `result` usage emitted on interruption. Requests in flight can exceed these soft limits. Input tokens, wall time and charges are not capped. Usage appears in the worker terminal on exit.
 - For other CLIs use `argv` instead of `task` and set limits in that CLI. Adding both `files` and `check` opts into the same delivery checks. Plain commands retain exit-code semantics.
 - Exact file assignments must be disjoint. A verified delivery requires a nonempty committed diff from the pinned base, allowed paths, clean Git status (excluding ignored files), `git diff --check` and a passing check command. These checks inspect the final diff. They do not sandbox the worker or guarantee correctness. Use trusted checks. They execute in the worker tree under your account.
 - A rejection pauses queued dispatches. Running jobs continue. A timed-out job recovered after exit 0 remains unverified. Review diffs and run integrated tests before accepting changes. The scheduler does not retry, merge, or run commands from a recovery journal.

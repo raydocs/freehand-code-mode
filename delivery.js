@@ -4,7 +4,7 @@ import { posix } from 'node:path'
 export function prepare(jobs) {
   const owners = new Set()
   return jobs.map(job => {
-    const {files, check, task, model, maxCalls = 12, maxOutput = 6000} = job
+    const {files, check, task, model, maxCalls = 12, maxOutput = 16000} = job
     if (task === undefined && files === undefined && check === undefined) return job
     if (!Array.isArray(files) || !files.length || !Array.isArray(check) || !check[0] ||
         !check.every(s => typeof s === 'string' && !s.includes('\0')))
@@ -21,6 +21,8 @@ export function prepare(jobs) {
     if (job.argv || typeof task !== 'string' || !task.trim() || typeof model !== 'string' ||
         !model.trim() || ![maxCalls,maxOutput].every(v => Number.isSafeInteger(v) && v > 0))
       throw Error('Provide a task, model and positive worker budgets')
+    if (job.effort !== undefined && job.effort !== '' && !/^(low|medium|high|xhigh|max|persistent)$/.test(job.effort))
+      throw Error('Invalid worker effort')
     const prompt = [task, 'Edit and commit only: ' + JSON.stringify(files),
       'Acceptance: ' + JSON.stringify(check),
       'No push or delegation. Stop if blocked. Keep the report short.',

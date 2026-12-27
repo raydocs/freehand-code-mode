@@ -3,12 +3,13 @@ import { homedir } from 'node:os'
 import { join, basename } from 'node:path'
 import { execFile } from 'node:child_process'
 
-export function run(file, args = [], { input = '', cwd, timeout = 120000 } = {}) {
+export function run(file, args = [], { input = '', cwd, timeout = 120000, env } = {}) {
   if (!Array.isArray(args) || !args.every(x => typeof x === 'string'))
     throw new TypeError('Expected an array of string arguments')
   return new Promise((resolve, reject) => {
     const child = execFile(file, args, {
-      cwd, timeout, maxBuffer: 8 * 1024 * 1024, killSignal: 'SIGKILL'
+      cwd, timeout, maxBuffer: 8 * 1024 * 1024, killSignal: 'SIGKILL',
+      ...(env ? { env } : {})
     }, (err, stdout, stderr) => {
       if (!err) return resolve(stdout.trimEnd())
       const reason = err.killed ? 'killed or timed out' : String(err.code ?? err.signal)
@@ -296,16 +297,19 @@ export async function recover(journal, seconds = 1) {
 
 // Only exposed to a goal with a validated Rex session. Keep the lead's
 // context small and reuse the existing worktree and acceptance checks.
-async function planPair(jobs, shared) {
+async function planWave(jobs, shared, {min = 2, max = 4} = {}) {
   if (typeof shared !== 'string' || shared.length > 1200) throw Error('Shared notes must be at most 1200 characters')
   const {FH_CODE_REX:session, FREEHAND_SESSION:home, FH_CODE_MODEL:override} = process.env
   if (!session || !home) throw Error('pair requires an active fh-code goal with Rex')
-  if (!Array.isArray(jobs) || jobs.length !== 2) throw Error('Expected exactly two jobs')
+  if (!Array.isArray(jobs) || jobs.length < min || jobs.length > max)
+    throw Error(min === 2 && max === 2 ? 'Expected exactly two jobs' : 'Expected ' + min + ' to ' + max + ' jobs')
   const model = override || JSON.parse(await readFile(join(home,'config.json'),'utf8')).model
-  const wave = jobs.map(({task,files,check}, i) => {
+  const wave = jobs.map(({task,files,check,maxCalls,maxOutput,effort='low'}, i) => {
     if (typeof task !== 'string') throw Error('Each worker needs a task')
     if (shared) task += '\nShared contract: ' + shared
-    return {name:'part-'+(i+1), task, files, check, model, effort:'low'}
+    return {name:'part-'+(i+1), task, files, check, model, effort,
+      ...(maxCalls !== undefined ? {maxCalls} : {}),
+      ...(maxOutput !== undefined ? {maxOutput} : {})}
   })
   return {wave, session, home}
 }
@@ -316,14 +320,14 @@ export async function diffSummary(base, head = 'HEAD') {
 }
 
 export async function pair(jobs, shared = '') {
-  const {wave,session,home} = await planPair(jobs, shared)
+  const {wave,session,home} = await planWave(jobs, shared, {min: 2, max: 2})
   const {receipts, pending} = await import('./batch.js')
   if (await pending(home)) throw Error('Collect the active wave first')
   return receipts(await swarm(wave, {session,limit:2,seconds:600}))
 }
 
 export async function dispatch(jobs, shared = '') {
-  const plan = await planPair(jobs,shared)
+  const plan = await planWave(jobs, shared, {min: 2, max: 4})
   const {launch} = await import('./batch.js')
   return launch(plan)
 }

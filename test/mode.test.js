@@ -97,3 +97,9 @@ test('gather bounds concurrency and errors, preserves order and never retries',a
   assert.match(errors[2].message,/Missing return/)
   assert.deepEqual(await gather([],String),{values:[],errors:{}})
 })
+
+test('run forwards optional env overrides', async () => {
+  const out = await run(process.execPath, ['-p', 'process.env.FH_TEST_ENV'],
+    { env: { ...process.env, FH_TEST_ENV: 'forwarded-value' } })
+  assert.equal(out, 'forwarded-value')
+})

@@ -126,3 +126,67 @@ setInterval(()=>{},1000)
     e.stdout.includes('"output":123') &&
     e.stdout.includes('"cost_usd":0.0456'))
 })
+
+test('dispatch supports 2-4 jobs with per-job budget/effort overrides while pair stays at 2',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'fh-wave3-'))
+  t.after(()=>rm(dir,{recursive:true,force:true}))
+  const exec=promisify(execFile)
+  const repo=join(dir,'repo')
+  await mkdir(repo)
+  const env={HOME:dir,PATH:dir+':'+process.env.PATH,FREEHAND_SESSION:dir,
+    FH_CODE_REX:'fixture',FH_CODE_WORKTREES:join(dir,'trees')}
+  const opts={cwd:repo,env}
+  await exec('git',['init','-b','main'],opts)
+  await exec('git',['config','user.email','test@example.org'],opts)
+  await exec('git',['config','user.name','Test'],opts)
+  await exec('git',['commit','--allow-empty','-m','init'],opts)
+  await writeFile(join(dir,'config.json'),JSON.stringify({model:'fixture-model'}))
+  await writeFile(join(dir,'rex'),`#!/usr/bin/env node
+const fs=require('node:fs')
+const args=process.argv.slice(2)
+if (args[0]==='block') console.log('{}')
+else if (args[0]==='wait') console.log('{"exit_code":0}')
+else if (args[0]==='run') {
+  const [cmd,...argv]=args.slice(args.indexOf('--')+1)
+  fs.appendFileSync(process.env.HOME+'/launches.jsonl', JSON.stringify(argv.slice(1))+'\\n')
+  require('node:child_process').execFileSync(cmd,argv,{cwd:args[args.indexOf('-c')+1]})
+  console.log(JSON.stringify({block_ids:['block:'+process.pid+':'+Math.random().toString(16).slice(2,6)]}))
+} else process.exit(7)
+`,{mode:0o700})
+  await writeFile(join(dir,'freehand'),`#!/usr/bin/env node
+const fs=require('node:fs')
+const prompt=fs.readFileSync(0,'utf8')
+const path=prompt.split('\\n')[0]
+const idx=process.argv.indexOf('--effort')
+const effort=idx>=0?process.argv[idx+1]:''
+if ((path==='p1' && effort!=='high') || (path!=='p1' && effort!=='low')) process.exit(9)
+fs.writeFileSync(path,effort)
+const git=(...argv)=>require('node:child_process').execFileSync('git',argv)
+git('add',path)
+git('commit','-qm','fixture')
+console.log(JSON.stringify({type:'session',path:process.cwd(),id:'fixture'}))
+console.log(JSON.stringify({type:'model_call'}))
+console.log(JSON.stringify({type:'result',status:'done',summary:'ok'}))
+`,{mode:0o700})
+  const script=join(dir,'wave.js')
+  const invoke=async code=>{
+    await writeFile(script,'return '+code)
+    return JSON.parse((await exec(process.execPath,[resolve('cli.js'),script],opts)).stdout)
+  }
+  const make=name=>({task:name,files:[name],check:['test','-s',name]})
+  const three=[{...make('p1'),maxCalls:20,maxOutput:24000,effort:'high'},make('p2'),make('p3')]
+  await assert.rejects(invoke('pair('+JSON.stringify(three)+')'),/Expected exactly two jobs/)
+  await assert.rejects(invoke('dispatch('+JSON.stringify([make('only')])+')'),/Expected 2 to 4 jobs/)
+  await assert.rejects(invoke('dispatch('+JSON.stringify(['a','b','c','d','e'].map(make))+')'),/Expected 2 to 4 jobs/)
+  await assert.rejects(invoke('dispatch('+JSON.stringify([{...make('x'),effort:'bogus'},make('y')])+')'),/Invalid worker effort/)
+  await invoke('dispatch('+JSON.stringify(three)+')')
+  const rows=await invoke('collect(8)')
+  assert.deepEqual(rows.map(r=>r.delivery),['verified','verified','verified'])
+  const {readFile}=await import('node:fs/promises')
+  const launches=(await readFile(join(dir,'launches.jsonl'),'utf8')).trim().split('\n').map(JSON.parse)
+  assert.equal(launches.length,3)
+  const byPath=Object.fromEntries(launches.map(a=>[a[3].split('\n')[0],{maxCalls:a[1],maxOutput:a[2],effort:a[4]}]))
+  assert.deepEqual(byPath.p1,{maxCalls:'20',maxOutput:'24000',effort:'high'})
+  assert.deepEqual(byPath.p2,{maxCalls:'12',maxOutput:'16000',effort:'low'})
+  assert.deepEqual(byPath.p3,{maxCalls:'12',maxOutput:'16000',effort:'low'})
+})
