@@ -13,7 +13,7 @@ FH_MORE if you made progress and have a concrete authorized next step (describe 
 FH_STOP if blocked, unsure, awaiting input, denied, or repeating work.
 Never replay uncertain side effects. Do not start another persistence loop.`
 
-async function turn(args, message, signal, expected, env) {
+export async function turn(args, message, signal, expected, env) {
   const child = spawn('freehand', [...args, '--json', '-p', '-'], {
     stdio: ['pipe', 'pipe', 'inherit'], env
   })

@@ -1,3 +1,4 @@
+import { workerLaunch } from './nexus.js'
 import { progress } from './live.js'
 // Invoked in a fresh Rex worktree. No inherited orchestrator conversation.
 import { spawn } from 'node:child_process'
@@ -5,12 +6,9 @@ import { createInterface } from 'node:readline'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-const [model, maxCalls, maxOutput, prompt, effort] = process.argv.slice(2)
-const env = {...process.env}
-delete env.FH_CODE_REX
-delete env.FH_CODE_MODEL
-delete env.FREEHAND_SESSION
-const child = spawn('freehand', ['--model', model, ...(effort ? ['--effort', effort] : []), '--json', '-p', '-'], {
+const [model, maxCalls, maxOutput, prompt, effort, profile] = process.argv.slice(2)
+const {env,flags} = await workerLaunch(model,effort,profile)
+const child = spawn('freehand', [...flags, '--json', '-p', '-'], {
   env, stdio:['pipe','pipe','inherit']
 })
 const close = new Promise(resolve => {

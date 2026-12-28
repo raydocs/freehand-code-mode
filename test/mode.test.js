@@ -46,6 +46,8 @@ test('real Freehand CLI and temporary stdio MCP server', {skip: !process.env.TES
   execFileSync('freehand',['mcp','add','demo','--',process.execPath,resolve('test/server.js')],{env})
   const cli = (...args) => JSON.parse(execFileSync(process.execPath,['cli.js',...args],{env}))
   assert.deepEqual(cli('search','demo','DETAIL').map(x=>x.name),['detail'])
+  assert.deepEqual(cli('discover','demo','DETAIL'),[{name:'detail',description:'detail tickets'}])
+  assert.deepEqual(cli('describe','demo','detail').inputSchema,{type:'object'})
   assert.deepEqual(cli('examples/tickets.js','demo'),['issue 1','issue 2','issue 3'])
 })
 
@@ -102,4 +104,20 @@ test('run forwards optional env overrides', async () => {
   const out = await run(process.execPath, ['-p', 'process.env.FH_TEST_ENV'],
     { env: { ...process.env, FH_TEST_ENV: 'forwarded-value' } })
   assert.equal(out, 'forwarded-value')
+})
+
+test('quiet check retains an early diagnostic across chunks without treating keywords as a verdict',async()=>{
+  const src = `console.log('0 errors')
+    process.stdout.write('\\x1b[31mTypeEr')
+    setTimeout(()=>{
+      console.log('ror: original cause\\x1b[0m')
+      for(let i=0; i<60; i++) console.log('cleanup',i,'x'.repeat(120))
+      process.exitCode=9
+    },20)`
+  assert.throws(()=>execFileSync(process.execPath,['cli.js','check','--',process.execPath,'-e',src],{stdio:'pipe'}), e=>{
+    const text = e.stderr.toString()
+    return e.status===9 && text.includes('TypeError: original cause') && text.includes('cleanup 59') &&
+      !text.includes('\x1b') && text.length<1250 && text.trim().split('\n').length<=13
+  })
+  assert.equal(await run(process.execPath,['cli.js','check','--',process.execPath,'-e',`console.error('fatal: simulated')`]),'OK')
 })

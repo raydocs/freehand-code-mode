@@ -3,14 +3,20 @@ import { homedir } from 'node:os'
 import { join, basename } from 'node:path'
 import { execFile } from 'node:child_process'
 
+import { meter } from './usage.js'
+export * as fh from './reads.js'
+export { unfold } from './fold.js'
+
 export function run(file, args = [], { input = '', cwd, timeout = 120000, env } = {}) {
   if (!Array.isArray(args) || !args.every(x => typeof x === 'string'))
     throw new TypeError('Expected an array of string arguments')
+  meter.commands++
   return new Promise((resolve, reject) => {
     const child = execFile(file, args, {
       cwd, timeout, maxBuffer: 8 * 1024 * 1024, killSignal: 'SIGKILL',
       ...(env ? { env } : {})
     }, (err, stdout, stderr) => {
+      meter.commandBytes += Buffer.byteLength(stdout)+Buffer.byteLength(stderr)
       if (!err) return resolve(stdout.trimEnd())
       const reason = err.killed ? 'killed or timed out' : String(err.code ?? err.signal)
       const error = new Error(file + ' (' + reason + ') ' + (stderr || stdout).slice(-800))
@@ -43,11 +49,12 @@ export async function mapLimit(items, limit, fn) {
 }
 
 // Independent reads only. Preserve partial results without retrying any item.
-export async function gather(items, fn) {
+export async function gather(items, fn, concurrency = 3) {
+  if (![1,2,3].includes(concurrency)) throw Error('Expected concurrency 1 to 3')
   if (!Array.isArray(items) || typeof fn !== 'function')
     throw new TypeError('Expected gather(items, fn)')
   const errors = {}
-  const values = await mapLimit(items, 3, async (item, index) => {
+  const values = await mapLimit(items, concurrency, async (item, index) => {
     try {
       const value = await fn(item, index)
       if (value === undefined) throw Error('Missing return value')
@@ -55,6 +62,7 @@ export async function gather(items, fn) {
     } catch (err) {
       const message = String(err?.message ?? err).replace(/[\x00-\x1f\x7f-\x9f]/g,' ').trim()
       const code = err?.code
+      meter.itemErrors++
       errors[index] = {
         code: Number.isInteger(code) ? code : typeof code === 'string' ? code.slice(0,48) : null,
         message: message.length > 240 ? message.slice(0,120)+'…'+message.slice(-119) : message
@@ -66,13 +74,20 @@ export async function gather(items, fn) {
 }
 
 const catalog = new Map()
-export async function search(server, query = '') {
+export async function search(server, query = '', {brief=false} = {}) {
   if (!catalog.has(server)) {
     catalog.set(server, run('freehand', ['mcp', 'tools', server, '--json']).then(JSON.parse))
   }
   const needle = query.toLowerCase()
-  return (await catalog.get(server)).filter(t =>
+  const matches = (await catalog.get(server)).filter(t =>
     (t.name + ' ' + (t.description ?? '')).toLowerCase().includes(needle))
+  return brief ? matches.map(t=>({name:t.name,description:(t.description??'').slice(0,160)})) : matches
+}
+
+export async function describe(server, name) {
+  const result = (await search(server,name)).find(t=>t.name===name)
+  if (!result) throw Error('No matching tool')
+  return result
 }
 
 export async function call(server, tool, args = {}) {
@@ -335,4 +350,23 @@ export async function dispatch(jobs, shared = '') {
 export async function collect(seconds = 600) {
   const {receive} = await import('./batch.js')
   return receive(process.env.FREEHAND_SESSION, seconds)
+}
+
+// One explicitly requested specialist from an ordinary interactive Freehand session.
+// Same worktree/verification rules as pair(), without changing the lead provider.
+export async function deepseek(job) {
+  const {FREEHAND_SESSION:home,REX_SESSION:session,FH_CODE_NEXUS_WORKER:nested} = process.env
+  if (nested || !home || !session) throw Error('Use deepseek from a lead Freehand session inside Rex')
+  if (!job || typeof job.task!=='string' || !job.task.trim() ||
+      Object.keys(job).some(k=>!['task','files','check','maxCalls','maxOutput'].includes(k)))
+    throw Error('Expected one {task,files,check} job. No model or provider overrides.')
+  const {model1214, profile1214, nexus} = await import('./nexus.js')
+  const {pending,receipts} = await import('./batch.js')
+  if (await pending(home)) throw Error('Collect the active wave first')
+  if (!nexus(['status']).keychainItem) throw Error('Run fh-code nexus setup in a separate macOS terminal first')
+  const pinned = {name:'deepseek-1214',task:job.task,files:job.files,check:job.check,
+    maxCalls:job.maxCalls,maxOutput:job.maxOutput,model:model1214,profile:profile1214}
+  const rows = await swarm([pinned],{session,limit:1,seconds:600})
+  const [receipt] = await receipts(rows)
+  return {model:model1214,...receipt}
 }

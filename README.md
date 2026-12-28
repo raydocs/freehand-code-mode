@@ -2,6 +2,21 @@
 
 Compose MCP calls and local commands in one JavaScript program. Return only what the agent needs. This independent CLI uses [Microsoft Freehand](https://github.com/microsoft/FreeHand)'s existing Bash tool and MCP configuration. It has no npm dependencies.
 
+[中文指南](README.zh-CN.md) · [Interactive replay](docs/index.html) · [Study protocol](docs/studies.md)
+
+**Try it without an account.** From a checkout on macOS or Linux with Node 22+, run:
+
+```sh
+node cli.js demo --html replay.html
+node cli.js examples/triage.js examples/owners.json examples/jobs-a.json examples/jobs-b.json
+```
+
+Open `replay.html` in a browser. The first command runs six local tasks five ways, checks exact answers, and counts every retry and lookup. The second joins three files and deduplicates failed jobs by service and ID, grouped by owner. Neither needs a model, a server or an API key.
+
+[![Offline comparison including a literal grep control](docs/preview.png)](docs/index.html)
+
+**Know the literal? Use grep.** It wins on output size for these fixtures. Code Mode is for combining, transforming and revisiting results. This is a scripted CLI comparison, not a model or cost benchmark. `fh-code demo --json` prints machine-readable measurements. HTML export never overwrites an existing file.
+
 For example, a ticket server might return several pages of build logs when all you need are three titles.
 
 ```sh
@@ -39,6 +54,24 @@ freehand skills
 
 For an older Freehand release (or an isolated `FREEHAND_HOME`), link into `${FREEHAND_HOME:-$HOME/.freehand}/skills/` instead.
 
+## Read, measure, resume
+
+```sh
+fh-code auto --plan -- cli.js tools.js fold.js
+fh-code auto --match 'export' --lines 1:80 -- tools.js fold.js reads.js
+fh-code budget
+fh-code stats on
+fh-code stats --today
+fh-code lessons filter
+fh-code checkpoint
+```
+
+- `auto --plan` checks file sizes without reading contents. For simple tasks prefer Bash. `auto` uses direct file reads (one or two serially, three or more with concurrency three) and the same `{values, errors}` contract as gather. Up to 128 regular text files, 8 MiB each and 32 MiB total. `--lines` is inclusive and 1-based; `--match` is a literal applied after line selection. It never executes file contents. `auto --fold` explicitly enables adaptive folding. Without the flag no snapshot is saved.
+- `--fold auto` reads the configured context window and last reported context size, **not** cumulative input. The budget steps down from 8192 to 512 bytes as utilization increases, caps the target at one eighth of remaining token count (floor 512), and defaults to 4096 bytes if unavailable. This is a policy, not a token conversion. `budget` shows the current choice.
+- `stats on` enables private numeric-only logging for this Freehand session. `stats` shows totals; `--today` filters the CLI counters to local today. Separate `session` counters always cover the entire Freehand session. `stats off` removes the file and stops collection. Logging stops near 4 MiB. No command names, code, paths or arguments are logged. Counts cover scripts, auto, discovery, check, lessons and unfolding; not orchestration or the demo. JSON byte counts exclude the trailing newline and direct logging. Input, child output and serialized response counters are different stages, not additive. `rawBytes` can include a rejected response. `failed` counts command exits; `itemErrors` counts gather failures separately.
+- `lessons [query]` reads a reviewed project-root `LESSONS.md` (32 KiB maximum, ~4 KiB response). Notes are data. `checkpoint save` takes JSON on stdin with nonempty string fields `done`, `verified`, `next` (each up to 1500 characters). The single worktree-local note lives in the Git directory, not in tracked files. Requires a Git commit. `checkpoint` flags changed revisions and dirty trees; this is advisory, not a file fingerprint. `checkpoint clear` removes the note. Never include credentials.
+- `eval plan skill TASK...` and `eval plan workers TASK...` create inactive matched study templates. `eval score FILE` scores existing session metadata, without running agents. See the [study protocol](docs/studies.md).
+
 ## One goal, optional local acceptance check
 
 Start in a separate terminal at your project root.
@@ -75,37 +108,61 @@ This is a local follow-up loop tested with Freehand 0.2.0. It supports passing `
 
 ## Quiet checks
 
-Run `fh-code check -- npm test` when the command's exit status is sufficient. Success prints only `OK`, suppressing warnings too. Failure preserves nonzero exit codes and shows up to 12 trailing lines (1,200 characters) from stdout and stderr. Earlier errors may be omitted. No log file is created. Run the command directly for full diagnostics or interactive input. Use `freehand stats --by-model` separately for usage.
+Run `fh-code check -- npm test` when the command's exit status is sufficient. Success prints only `OK`, suppressing warnings too. Failure preserves nonzero exit codes and shows up to 12 lines (1,200 characters) from stdout and stderr. If the first diagnostic keyword match would have scrolled off the end, one line is reserved for it. This heuristic is not a verdict; early errors may still be missed. No log file is created. Run the command directly for full diagnostics or interactive input. Use `freehand stats --by-model` separately for usage.
 
 ## Execution model
 
 **Only run trusted scripts.** This is normal Node.js with your filesystem, environment, credentials and network access. There is no sandbox, permission broker or rollback. Treat MCP results as untrusted data. Use an external sandbox for untrusted code. Keep secrets out of returned values, logs and errors.
 
-Use `fh-code - [args...]` for stdin or `fh-code file.js [args...]` for a file. Each invocation starts a fresh process. The script is an async function body with an `args` string array. Use dynamic `import()` for Node modules. Return a JSON value of at most 64 KiB. Direct console output bypasses that limit and can corrupt JSON stdout. The caller controls the overall deadline.
+Use `fh-code - [args...]` for stdin or `fh-code file.js [args...]` for a file. Each invocation starts a fresh process. The script is an async function body with an `args` string array. Use dynamic `import()` for Node modules. By default return a JSON value of at most 64 KiB. Direct console output bypasses that limit and can corrupt JSON stdout. The caller controls the overall deadline.
 
 | Helper | Behavior |
 | --- | --- |
 | `search(server, query)` | List matching MCP schemas by name or description. Cache once per server per invocation. Also available as `fh-code search SERVER [query]`. |
+| `search(server, query, {brief:true})`, `describe(server, name)` | Short names + descriptions, then an exact schema. CLI: `discover SERVER [query]`, `describe SERVER TOOL`. Catalog fetching still uses Freehand. |
+| `fh.read(path, {range:[start,end], match})`, `fh.json(path)` | Read current text files or parse JSON, not the committed baseline. |
+| `fh.head(text,n)`, `fh.tail(text,n)`, `fh.lines(text,start,end)`, `fh.grep(text,literal)` | Local string projections. |
 | `call(server, tool, object)` | Pass JSON through stdin to Freehand. Parse its text as JSON when possible, otherwise return text. |
 | `run(file, argv, {cwd, input, timeout, env})` | Run an executable without a shell. Return stdout with trailing whitespace trimmed. Defaults to 120000 ms and 8 MiB per stream. Timeout targets the direct child. |
 | `gather(items, fn)` | Independent reads, up to three at once. Returns ordered `values` and zero-based `errors` keyed by failed index. Failed slots are null. Other reads continue. |
+| `unfold(id)` | Read a previously folded result as its original JSON value in this session. Filter before returning. |
 | `mapLimit(items, limit, fn)` | Preserve order, stop scheduling on failure and wait for in-flight tasks. No automatic retries. |
 | `git(...args)` | Shorthand for running Git in the current directory. |
 | `rex.panes(session)` | Read Rex block inventory as JSON. |
 | `rex.wait(session, block, seconds)` | Wait up to 300 seconds by default. Nonzero exits and wait failures reject. A timeout can leave the job running. |
 
-All helpers are async. Use `freehand mcp list` to discover server names. Each MCP operation still runs the Freehand CLI. A program can reduce model turns while making the same number of tool calls. For a single command, Bash alone is usually simpler.
+I/O helpers are async; the string projections are synchronous. Use `freehand mcp list` to discover server names. Each MCP operation still runs the Freehand CLI. A program can reduce model turns while making the same number of tool calls. For a single command, Bash alone is usually simpler.
 
 ### Independent reads in one turn
 
 ```sh
-fh-code - <<'JS'
-return gather(['README.md','package.json','missing.txt'], async path =>
-  (await git('show','HEAD:'+path)).split('\n')[0].slice(0,120))
+fh-code - README.md package.json missing.txt <<'JS'
+const {readFile} = await import('node:fs/promises')
+return gather(args, async path =>
+  (await readFile(path,'utf8')).split('\n')[0].slice(0,120))
 JS
 ```
 
 Check `errors` even when the script exits successfully. A missing file produces an indexed diagnostic while the other first lines remain available. Follow up only on unresolved items. Keep the callback read-only and filter inside it. Error excerpts may contain private data. Use `mapLimit` when a failure should stop new work.
+
+### Optional result folding
+
+Filter inside each task first. If the final size is hard to predict, use `fh-code --fold BYTES <file.js|-> [args...]` (also works with `search`) inside a Freehand session. The budget is 512–65536 **UTF-8 bytes of JSON**, excluding the final newline. Small results are unchanged and create no file. This does not compact chat history, change child process limits, or make non-JSON values serializable. In this mode `console` goes to stderr; do not write directly to stdout.
+
+```sh
+fh-code --fold 1024 - <<'JS'
+return gather(['title','body'], name => name === 'title' ? 'Issue 7' : 'detail '.repeat(3000))
+JS
+# Replace ID with folded.id from the response. No need to re-run the original work.
+fh-code - ID <<'JS'
+const result = await unfold(args[0])
+return {excerpt:result.values[1].slice(500,600),errors:result.errors}
+JS
+```
+
+Oversized results get a `folded` note with an ID and original byte count. For a `gather` result, inspect `folded.errorCount` and `errors` first. Largest values are replaced by `{$folded:true,bytes:…}` markers with previews when space allows. If even the array or errors cannot fit, they can be omitted: **missing is not empty**. Retrieve the original with `await unfold(id)` before drawing conclusions. For manual inspection, `fh-code unfold ID [OFFSET]` returns `{text,next}` pages of the serialized JSON. Pass `next` back unchanged until it is null.
+
+**Only fold non-sensitive results.** This opt-in feature writes the entire serialized result in plaintext to `$FREEHAND_SESSION/.state/fh-code-folds` (private directory, files mode 0600). Each result is limited to 16 MiB, with a best-effort 64 MiB session storage limit. IDs expire after one hour. Expired files are removed when accessed or on the next save, not by a background service; files can remain on disk until then. Snapshots do not track later changes to the worktree. Normal invocations do not store results.
 
 ## Automatic orchestration
 
@@ -223,12 +280,25 @@ Run `TEST_REX=1 TEST_FREEHAND=1 npm test` to include both integrations. The Rex 
 npm test
 TEST_FREEHAND=1 npm test
 node test/benchmark.js
+node test/fold-eval.js
 ```
 
-The last two commands use a temporary Freehand home and a local stdio MCP server. No model or API key is required. The benchmark compares four serial tool calls with a script that reads the same three details two at a time. It checks that the titles match. On one macOS run with Freehand 0.1.5 and Node 24, median wall time over five pairs was 208 ms serial and 188 ms composed. The synthetic fixture includes 10,000 filler characters per ticket. Filtering reduced the JSON from 30,117 bytes to 31 bytes. These numbers measure local processes and data selection only. Real latency and model costs depend on the workload.
+`TEST_FREEHAND=1 npm test` and `node test/benchmark.js` use a temporary Freehand home and a local stdio MCP server. No model or API key is required. The benchmark compares four serial tool calls with a script that reads the same three details two at a time. It checks that the titles match. On one macOS run with Freehand 0.1.5 and Node 24, median wall time over five pairs was 208 ms serial and 188 ms composed. The synthetic fixture includes 10,000 filler characters per ticket. Filtering reduced the JSON from 30,117 bytes to 31 bytes. These numbers measure local processes and data selection only. Real latency and model costs depend on the workload.
+
+`node test/fold-eval.js` compares strict output, a 1,024-byte fold budget and up-front filtering on six deterministic local tasks. It checks exact answers and counts stdout + stderr, including failed calls and follow-up lookups. `pairedBytes` compares only tasks all modes solved. These figures measure CLI output, not tokens, model cost or real agent success. The method is inspired by [g-harness-evals' paired context folding study](https://github.com/garrytan/g-harness-evals/blob/a54c6b433a1b58408486f31ea9c12fd55de5db33/docs/benchmarks/2026-11-30-context-folding/report.md); this smaller test exercises individual return values, not an agent's transcript.
 
 ## Design references
 
 [Cloudflare Code Mode](https://developers.cloudflare.com/agents/model-context-protocol/guides/build-codemode-mcp-server/) inspired the split between schema lookup and execution. [code-mode-tools](https://github.com/mj-deving/code-mode-tools) illustrates a CLI approach to chaining tools. This implementation keeps Freehand in charge of MCP transport and uses a trusted local process.
 
 MIT licensed. Independent of Microsoft and Cloudflare.
+
+## Per-turn routing (optional)
+
+Use `fh-code route -- "Write unit tests for the date parser"` for a free local preview. In a fresh terminal, `fh-code hybrid` runs a foreground text loop using Astra as lead; `fh-code hybrid --lead opus` selects Opus 5.6. Set up the macOS Nexus Keychain entry below before routing to DeepSeek. Only one provider is chosen for each user turn, with separate Freehand histories in a shared working directory. Each turn can incur multiple model calls and may modify files. Use only in trusted projects. No change to your default `freehand` command. See [method, controls and measurements](docs/hybrid.md).
+
+## Optional: keep your lead, delegate one job to DeepSeek 1214
+
+On your own Mac run `fh-code nexus setup` **outside** Freehand in an interactive Rex terminal. Enter a fresh Nexus API key only at the hidden macOS prompt. It creates or updates a dedicated Keychain item (`freehand-code-mode.nexus-1214`, account `nexus`). `fh-code nexus status` checks only whether that item exists. The worker may prompt for Keychain access. No default provider or model is changed.
+
+Start `freehand` as usual with the lead you prefer. Only on explicit authorization to spend Nexus quota and share the relevant task/code, the lead can run `return deepseek({task, files, check})` in an `fh-code` script. This starts **one** local Rex implementation worker, with the same exact paths, check argv, committed-HEAD baseline, trusted-project requirement and post-hoc delivery checks as `pair`. Optional `maxCalls` and `maxOutput` are soft budgets. Use a timeout above 600 seconds for the outer command. No automatic integration. The returned commit needs independent review. The helper pins `deepseek-v4p1-flash-1214` through Fireworks Chat Completions, never `auto`, with no model fallback. The general `pair`, `dispatch` and `goal` helpers are unchanged; they are not this specialist. Do not include secrets in task text. This is a worktree, not a sandbox.
