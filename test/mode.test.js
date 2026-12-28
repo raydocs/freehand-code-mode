@@ -1,10 +1,10 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync, existsSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { resolve, join } from 'node:path'
-import { run, mapLimit } from '../tools.js'
+import { run, mapLimit, gather, fh } from '../tools.js'
 
 test('stdin program handles argv literally', () => {
   const value = '$(echo hi) & *'
@@ -120,4 +120,91 @@ test('quiet check retains an early diagnostic across chunks without treating key
       !text.includes('\x1b') && text.length<1250 && text.trim().split('\n').length<=13
   })
   assert.equal(await run(process.execPath,['cli.js','check','--',process.execPath,'-e',`console.error('fatal: simulated')`]),'OK')
+})
+
+test('gather per-item timeout cancels cooperative child process and keeps siblings', async t => {
+  const dir = mkdtempSync(join(tmpdir(),'fh-gather-to-'))
+  t.after(()=>rmSync(dir,{recursive:true,force:true}))
+  const pidFile = join(dir,'child.pid')
+  const {values,errors} = await gather(['fast','slow','after'], async (item, _i, signal) => {
+    if (item === 'slow') {
+      return run(process.execPath,['-e',
+        'require("node:fs").writeFileSync(process.argv[1], String(process.pid)); setInterval(()=>{}, 1000)',
+        pidFile], {signal})
+    }
+    return item + '-ok'
+  }, {concurrency: 2, timeout: 250})
+  assert.deepEqual(values, ['fast-ok', null, 'after-ok'])
+  assert.deepEqual(Object.keys(errors), ['1'])
+  assert.equal(errors[1].code, 'ETIMEDOUT')
+  assert.match(errors[1].message, /timed out/i)
+  if (existsSync(pidFile)) {
+    const pid = Number(readFileSync(pidFile, 'utf8'))
+    let alive = true
+    for (let i = 0; i < 10; i++) {
+      try { process.kill(pid, 0); await new Promise(r=>setTimeout(r,20)) }
+      catch (e) { if (e.code === 'ESRCH') { alive = false; break } }
+    }
+    assert.equal(alive, false, 'timed-out child process should be terminated')
+  }
+})
+
+test('gather times out non-cooperative hung promise without unhandledRejection', async () => {
+  let unhandled = false
+  const handler = () => { unhandled = true }
+  process.on('unhandledRejection', handler)
+  try {
+    const {values,errors} = await gather(['hung','ok'], async item => {
+      if (item === 'hung') {
+        await new Promise(r=>setTimeout(r,120))
+        throw Error('late orphan rejection')
+      }
+      return 'done'
+    }, {concurrency: 2, timeout: 40})
+    await new Promise(r=>setTimeout(r,160))
+    assert.deepEqual(values, [null, 'done'])
+    assert.equal(errors[0].code, 'ETIMEDOUT')
+    assert.equal(unhandled, false)
+  } finally {
+    process.off('unhandledRejection', handler)
+  }
+})
+
+test('gather outer AbortSignal cancels in-flight item and skips unstarted items', async () => {
+  const ctrl = new AbortController()
+  let started = 0
+  const {values,errors} = await gather(['a','b','c'], async (item, _i, signal) => {
+    started++
+    if (item === 'a') return 'a-done'
+    if (item === 'b') {
+      setTimeout(() => ctrl.abort(new Error('user cancelled')), 30)
+      await new Promise((resolve, reject) => {
+        const timer = setTimeout(resolve, 5000)
+        signal.addEventListener('abort', () => { clearTimeout(timer); reject(Object.assign(Error('aborted'), {code:'ABORT_ERR'})) }, {once:true})
+      })
+    }
+    return 'should-not-run'
+  }, {concurrency: 1, signal: ctrl.signal})
+  assert.equal(started, 2)
+  assert.deepEqual(values, ['a-done', null, null])
+  assert.equal(errors[1].code, 'ABORT_ERR')
+  assert.equal(errors[2].code, 'ABORT_ERR')
+})
+
+test('gather validates numeric and object options and fh.read honors aborted signal', async t => {
+  const dir = mkdtempSync(join(tmpdir(),'fh-gather-opt-'))
+  t.after(()=>rmSync(dir,{recursive:true,force:true}))
+  const file = join(dir,'a.txt')
+  writeFileSync(file, 'hello')
+  assert.deepEqual((await gather([1,2], x=>x*2, 2)).values, [2,4])
+  await assert.rejects(gather([1], x=>x, {timeout: 0}), RangeError)
+  await assert.rejects(gather([1], x=>x, {timeout: 1.5}), RangeError)
+  await assert.rejects(gather([1], x=>x, {unknown: true}), /Unknown gather option/)
+  await assert.rejects(gather([1], x=>x, {signal: {}}), TypeError)
+  assert.throws(() => run(process.execPath, ['-e','console.log(1)'], {signal: {}}), TypeError)
+  const ctrl = new AbortController()
+  ctrl.abort()
+  await assert.rejects(fh.read(file, {signal: ctrl.signal}), e => e.name === 'AbortError' || e.code === 'ABORT_ERR')
+  assert.equal(await fh.read(file, {signal: new AbortController().signal}), 'hello')
+  await assert.rejects(run(process.execPath, ['-e','console.log(1)'], {signal: ctrl.signal}), {code: 'ABORT_ERR'})
 })

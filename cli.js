@@ -26,7 +26,7 @@ const help = `Freehand Code Mode  ·  local tools, bounded results
 
 Trusted local JS with full shell permissions. Return a JSON value.
 Helpers: args, ${Object.keys(tools).join(', ')}
-fh.read, fh.json, fh.head, fh.tail, fh.lines, fh.grep. Independent reads: gather(items, fn).`
+fh.read, fh.json, fh.head, fh.tail, fh.lines, fh.grep. Independent reads: gather(items, fn, {concurrency, timeout, signal}).`
 
 let measured = false
 try { await main() }

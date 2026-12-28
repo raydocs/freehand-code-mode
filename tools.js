@@ -7,24 +7,55 @@ import { meter } from './usage.js'
 export * as fh from './reads.js'
 export { unfold } from './fold.js'
 
-export function run(file, args = [], { input = '', cwd, timeout = 120000, env } = {}) {
+function isAbortSignal(value) {
+  return typeof value === 'object' && value !== null &&
+    typeof value.aborted === 'boolean' && typeof value.addEventListener === 'function'
+}
+
+function abortError(reason, fallback, defaultCode = 'ABORT_ERR') {
+  const code = reason?.code === 'ETIMEDOUT' ? 'ETIMEDOUT' : defaultCode
+  const text = reason instanceof Error ? reason.message :
+    typeof reason === 'string' && reason ? reason : fallback
+  const msg = code === 'ETIMEDOUT' && !/timed out/i.test(text) ? fallback : text
+  const error = new Error(msg)
+  error.code = code
+  return error
+}
+
+export function run(file, args = [], { input = '', cwd, timeout = 120000, env, signal } = {}) {
   if (!Array.isArray(args) || !args.every(x => typeof x === 'string'))
     throw new TypeError('Expected an array of string arguments')
+  if (signal !== undefined && !isAbortSignal(signal))
+    throw new TypeError('Expected an AbortSignal')
+  if (signal?.aborted)
+    return Promise.reject(abortError(signal.reason, file + ' (aborted)', 'ABORT_ERR'))
   meter.commands++
   return new Promise((resolve, reject) => {
+    let settled = false
+    const finish = (fn, value) => {
+      if (settled) return
+      settled = true
+      fn(value)
+    }
     const child = execFile(file, args, {
       cwd, timeout, maxBuffer: 8 * 1024 * 1024, killSignal: 'SIGKILL',
-      ...(env ? { env } : {})
+      ...(env ? { env } : {}),
+      ...(signal ? { signal } : {})
     }, (err, stdout, stderr) => {
       meter.commandBytes += Buffer.byteLength(stdout)+Buffer.byteLength(stderr)
-      if (!err) return resolve(stdout.trimEnd())
-      const reason = err.killed ? 'killed or timed out' : String(err.code ?? err.signal)
-      const error = new Error(file + ' (' + reason + ') ' + (stderr || stdout).slice(-800))
-      error.code = err.code
+      if (!err) return finish(resolve, stdout.trimEnd())
+      const isTimeoutAbort = signal?.aborted && signal.reason?.code === 'ETIMEDOUT'
+      const isAbort = !isTimeoutAbort && (signal?.aborted || err.code === 'ABORT_ERR' || err.name === 'AbortError')
+      const reason = isTimeoutAbort ? 'timed out' :
+        isAbort ? 'aborted' :
+        err.killed ? 'killed or timed out' : String(err.code ?? err.signal)
+      const tail = (stderr || stdout).slice(-800)
+      const error = new Error(file + ' (' + reason + ')' + (tail ? ' ' + tail : ''))
+      error.code = isTimeoutAbort ? 'ETIMEDOUT' : isAbort ? 'ABORT_ERR' : err.code
       Object.defineProperty(error, 'stdout', {value: stdout})
-      reject(error)
+      finish(reject, error)
     })
-    child.stdin.on('error', e => { if (e.code !== 'EPIPE') reject(e) })
+    child.stdin.on('error', e => { if (e.code !== 'EPIPE') finish(reject, e) })
     child.stdin.end(input)
   })
 }
@@ -49,25 +80,80 @@ export async function mapLimit(items, limit, fn) {
 }
 
 // Independent reads only. Preserve partial results without retrying any item.
-export async function gather(items, fn, concurrency = 3) {
+export async function gather(items, fn, options = 3) {
+  let concurrency = 3
+  let timeout
+  let signal
+  if (typeof options === 'number') {
+    concurrency = options
+  } else if (options !== null && typeof options === 'object' && !Array.isArray(options)) {
+    const allowed = new Set(['concurrency', 'timeout', 'signal'])
+    for (const key of Object.keys(options)) {
+      if (!allowed.has(key)) throw Error('Unknown gather option: ' + key)
+    }
+    if (options.concurrency !== undefined) concurrency = options.concurrency
+    timeout = options.timeout
+    signal = options.signal
+  } else {
+    throw Error('Expected concurrency 1 to 3 or options {concurrency, timeout, signal}')
+  }
   if (![1,2,3].includes(concurrency)) throw Error('Expected concurrency 1 to 3')
+  if (timeout !== undefined && (!Number.isSafeInteger(timeout) || timeout < 1 || timeout > 86400000))
+    throw new RangeError('Expected timeout 1 to 86400000 ms')
+  if (signal !== undefined && !isAbortSignal(signal))
+    throw new TypeError('Expected an AbortSignal')
   if (!Array.isArray(items) || typeof fn !== 'function')
     throw new TypeError('Expected gather(items, fn)')
   const errors = {}
+  const recordError = (index, err) => {
+    const message = String(err?.message ?? err).replace(/[\x00-\x1f\x7f-\x9f]/g,' ').trim()
+    const code = err?.code
+    meter.itemErrors++
+    errors[index] = {
+      code: Number.isInteger(code) ? code : typeof code === 'string' ? code.slice(0,48) : null,
+      message: message.length > 240 ? message.slice(0,120)+'…'+message.slice(-119) : message
+    }
+    return null
+  }
   const values = await mapLimit(items, concurrency, async (item, index) => {
+    if (signal?.aborted) {
+      return recordError(index, abortError(signal.reason, 'Item aborted', 'ABORT_ERR'))
+    }
+    const ac = new AbortController()
+    let timer
+    let onOuterAbort
+    let onItemAbort
     try {
-      const value = await fn(item, index)
+      const abortPromise = new Promise((_, reject) => {
+        onItemAbort = () => {
+          const isTimeout = ac.signal.reason?.code === 'ETIMEDOUT'
+          reject(abortError(ac.signal.reason, isTimeout ? 'Item timed out after ' + timeout + 'ms' : 'Item aborted', 'ABORT_ERR'))
+        }
+        ac.signal.addEventListener('abort', onItemAbort, {once: true})
+      })
+      if (signal) {
+        onOuterAbort = () => ac.abort(abortError(signal.reason, 'Item aborted', 'ABORT_ERR'))
+        signal.addEventListener('abort', onOuterAbort, {once: true})
+      }
+      if (timeout !== undefined) {
+        timer = setTimeout(() => {
+          const err = new Error('Item timed out after ' + timeout + 'ms')
+          err.code = 'ETIMEDOUT'
+          ac.abort(err)
+        }, timeout)
+      }
+      const task = Promise.resolve().then(() => fn(item, index, ac.signal))
+      // Prevent unhandledRejection if a non-cooperative task rejects after abort wins the race.
+      task.catch(() => {})
+      const value = await Promise.race([task, abortPromise])
       if (value === undefined) throw Error('Missing return value')
       return value
     } catch (err) {
-      const message = String(err?.message ?? err).replace(/[\x00-\x1f\x7f-\x9f]/g,' ').trim()
-      const code = err?.code
-      meter.itemErrors++
-      errors[index] = {
-        code: Number.isInteger(code) ? code : typeof code === 'string' ? code.slice(0,48) : null,
-        message: message.length > 240 ? message.slice(0,120)+'…'+message.slice(-119) : message
-      }
-      return null
+      return recordError(index, err)
+    } finally {
+      if (timer !== undefined) clearTimeout(timer)
+      if (signal && onOuterAbort) signal.removeEventListener('abort', onOuterAbort)
+      if (onItemAbort) ac.signal.removeEventListener('abort', onItemAbort)
     }
   })
   return {values, errors}

@@ -22,7 +22,8 @@ export function grep(s,match) {
 export async function read(path,options) {
   return readText(path,options)
 }
-async function readText(path,{range,match}={},batch) {
+async function readText(path,{range,match,signal}={},batch) {
+  signal?.throwIfAborted()
   const file = await open(path,constants.O_RDONLY|constants.O_NONBLOCK)
   try {
     const info = await file.stat()
@@ -31,7 +32,7 @@ async function readText(path,{range,match}={},batch) {
       if (batch.remaining<info.size) throw Error('Batch exceeds 32 MiB. Narrow the file list.')
       batch.remaining -= info.size
     }
-    const data = await file.readFile()
+    const data = await file.readFile(signal ? {signal} : undefined)
     meter.readBytes += data.length
     if (data.includes(0)) throw Error('Expected a text file')
     let text = data.toString('utf8')
