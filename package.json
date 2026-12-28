@@ -1,10 +1,10 @@
 {
   "name": "freehand-code-mode",
-  "version": "0.10.0",
+  "version": "0.11.0",
   "type": "module",
   "description": "Compose Freehand MCP tools and local commands in a single JavaScript step",
   "license": "MIT",
   "bin": {"fh-code": "./cli.js"},
   "engines": {"node": ">=22"},
-  "scripts": {"test": "node --test test/*.test.js"}
+  "scripts": {"test": "node --test test/*.test.js", "demo": "node cli.js demo"}
 }

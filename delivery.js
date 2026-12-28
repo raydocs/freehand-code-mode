@@ -1,3 +1,4 @@
+import { model1214, profile1214 } from './nexus.js'
 import { fileURLToPath } from 'node:url'
 import { posix } from 'node:path'
 
@@ -5,6 +6,8 @@ export function prepare(jobs) {
   const owners = new Set()
   return jobs.map(job => {
     const {files, check, task, model, maxCalls = 12, maxOutput = 6000} = job
+    if (job.profile!==undefined && (job.profile!==profile1214 || model!==model1214 || task===undefined))
+      throw Error('Invalid worker profile or model')
     if (task === undefined && files === undefined && check === undefined) return job
     if (!Array.isArray(files) || !files.length || !Array.isArray(check) || !check[0] ||
         !check.every(s => typeof s === 'string' && !s.includes('\0')))
@@ -26,7 +29,7 @@ export function prepare(jobs) {
       'No push or delegation. Stop if blocked. Keep the report short.',
       'Target under ' + maxCalls + ' model calls and ' + maxOutput + ' output tokens.'].join('\n')
     return {...job, argv:[process.execPath, fileURLToPath(new URL('./worker.js', import.meta.url)),
-      model, String(maxCalls), String(maxOutput), prompt, job.effort ?? '']}
+      model, String(maxCalls), String(maxOutput), prompt, job.effort ?? '', ...(job.profile?[job.profile]:[])]}
   })
 }
 
