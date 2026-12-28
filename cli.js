@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { Console } from 'node:console'
 import { readFileSync } from 'node:fs'
+import { isAbsolute } from 'node:path'
 import { fold, foldBudget, page } from './fold.js'
 import { budget, meter, record, stats } from './usage.js'
 import * as tools from './tools.js'
@@ -11,7 +12,7 @@ const help = `Freehand Code Mode  ·  local tools, bounded results
   fh-code demo [--html FILE] [--json]      offline, no models or API keys
   fh-code eval plan skill|workers TASK...  create a matched study template
   fh-code eval score TRIALS.json           compare matched Freehand sessions
-  fh-code auto [--plan] [--fold] [--match TEXT] [--lines A:B] -- FILE...
+  fh-code auto [--plan] [--fold] [-n|--numbered] [--match TEXT | --regex RE] [-C|--context N] [--lines A:B] -- FILE[:A-B]...
   fh-code [--fold BYTES|auto] <file.js|-> [args...]
   fh-code unfold ID [OFFSET]               page through a saved result
   fh-code check -- COMMAND [ARGS...]       quiet success, first diagnostic and failure tail
@@ -26,7 +27,8 @@ const help = `Freehand Code Mode  ·  local tools, bounded results
 
 Trusted local JS with full shell permissions. Return a JSON value.
 Helpers: args, ${Object.keys(tools).join(', ')}
-fh.read, fh.json, fh.head, fh.tail, fh.lines, fh.grep. Independent reads: gather(items, fn, {concurrency, timeout, signal}).`
+fh.read, fh.json, fh.head, fh.tail, fh.lines, fh.numbered, fh.grep. Independent reads: gather(items, fn, {concurrency, timeout, signal}).
+Env: FH_CODE_MAX_BYTES (512–65536), FH_CODE_AUTO_FOLD=1.`
 
 let measured = false
 try { await main() }
@@ -67,12 +69,32 @@ async function main() {
   return output(await executeProgram(script),bytes)
 }
 
+function maxOutputBytes() {
+  const raw = process.env.FH_CODE_MAX_BYTES
+  if (!raw) return 65536
+  if (!/^\d+$/.test(raw) || Number(raw) < 512 || Number(raw) > 65536)
+    throw new Error('Invalid FH_CODE_MAX_BYTES (expected 512 to 65536)')
+  return Number(raw)
+}
+
 async function output(value,bytes) {
   const json = JSON.stringify(value)
   if (json === undefined) throw new Error('Return a JSON value from your script')
   meter.rawBytes = Buffer.byteLength(json)
-  if (!bytes && meter.rawBytes > 65536) throw new Error('Result exceeds 64 KiB. Filter it before returning.')
-  const text = bytes ? await fold(json,bytes) : json
+  const limit = maxOutputBytes()
+  let effBytes = bytes
+  if (!effBytes && meter.rawBytes > limit) {
+    if (process.env.FH_CODE_AUTO_FOLD === '1' && process.env.FREEHAND_SESSION && isAbsolute(process.env.FREEHAND_SESSION)) {
+      effBytes = limit
+    } else {
+      throw new Error(
+        limit === 65536
+          ? 'Result exceeds 64 KiB. Filter it before returning.'
+          : `Result exceeds ${limit} bytes (FH_CODE_MAX_BYTES). Filter it before returning.`
+      )
+    }
+  }
+  const text = effBytes ? await fold(json,effBytes) : json
   meter.returnedBytes = Buffer.byteLength(text)
   process.stdout.write(text+'\n')
 }

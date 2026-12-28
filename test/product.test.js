@@ -58,6 +58,30 @@ test('budget never uses cumulative input as context; auto batches current files 
   assert.equal(normal.folded.bytes,802)
 })
 
+test('auto supports per-file slices, numbered lines, regex, context, and literal colon filenames',async t=>{
+  const {cwd,run} = await setup(t)
+  const fa = join(cwd,'a.txt')
+  const fb = join(cwd,'b.txt')
+  const fodd = join(cwd,'odd:1-2')
+  await writeFile(fa,'l1\nl2 hitA\nl3\nl4\nl5\nl6 hitB\nl7\n')
+  await writeFile(fb,'b1\nb2\nb3\n')
+  await writeFile(fodd,'lit1\nlit2\nlit3\n')
+
+  const sliced = await run(['auto','-n','--','a.txt:2-3','b.txt:1-2','odd:1-2'])
+  assert.deepEqual(sliced.errors,{})
+  assert.equal(sliced.values[0],'2: l2 hitA\n3: l3')
+  assert.equal(sliced.values[1],'1: b1\n2: b2')
+  assert.equal(sliced.values[2],'1: lit1\n2: lit2\n3: lit3')
+
+  const rx = await run(['auto','--regex','hit[AB]','-C','1','-n','--','a.txt'])
+  assert.equal(rx.values[0],'1: l1\n2: l2 hitA\n3: l3\n--\n5: l5\n6: l6 hitB\n7: l7')
+
+  await assert.rejects(run(['auto','--match','x','--regex','y','--','a.txt']),/either --match or --regex/)
+  await assert.rejects(run(['auto','-C','1','--','a.txt']),/requires --match or --regex/)
+  await assert.rejects(run(['auto','--regex','[unclosed','--','a.txt']),/SyntaxError|Invalid regular expression/)
+  await assert.rejects(run(['auto','--','a.txt:4-2']),/line range/)
+})
+
 test('opt-in stats collect numeric data only, including partial failures and restores; off clears',async t=>{
   const {home,run} = await setup(t)
   const path=join(home,'.state','fh-code-metrics.jsonl')

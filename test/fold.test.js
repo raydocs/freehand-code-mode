@@ -112,3 +112,42 @@ test('fold measures UTF-8 bytes, leaves exact fits alone, routes debug logs away
   assert.equal(result.values[1],'keep')
   for (const i of [0,2,3]) assert.equal(result.values[i].$folded,true)
 })
+
+test('FH_CODE_MAX_BYTES and FH_CODE_AUTO_FOLD auto-fold oversize output inside active session', async t=>{
+  const {home,script} = await fixture(t)
+  const runEnv = extra => exec(process.execPath,['cli.js',bigPath],{env:{...process.env,...extra}})
+  const bigPath = await script(`return gather(['ok','big'], x => x==='big' ? 'Z'.repeat(3500) : x)`)
+
+  // Without FH_CODE_AUTO_FOLD, FH_CODE_MAX_BYTES rejects.
+  await assert.rejects(
+    runEnv({FREEHAND_SESSION:home,FH_CODE_MAX_BYTES:'2048'}),
+    /FH_CODE_MAX_BYTES/,
+  )
+  // Without FREEHAND_SESSION, FH_CODE_AUTO_FOLD falls back cleanly to FH_CODE_MAX_BYTES rejection.
+  await assert.rejects(
+    runEnv({FREEHAND_SESSION:'',FH_CODE_MAX_BYTES:'2048',FH_CODE_AUTO_FOLD:'1'}),
+    /FH_CODE_MAX_BYTES/,
+  )
+  // Invalid FH_CODE_MAX_BYTES fails cleanly.
+  for (const bad of ['100','abc']) {
+    await assert.rejects(runEnv({FREEHAND_SESSION:home,FH_CODE_MAX_BYTES:bad}),/Invalid FH_CODE_MAX_BYTES/)
+  }
+  // Small result passes through untouched.
+  const smallPath = join(home,'small.js')
+  await writeFile(smallPath,`return ['tiny']`)
+  const {stdout:sOut} = await exec(process.execPath,['cli.js',smallPath],{
+    env:{...process.env,FREEHAND_SESSION:home,FH_CODE_MAX_BYTES:'2048',FH_CODE_AUTO_FOLD:'1'},
+  })
+  assert.deepEqual(JSON.parse(sOut),['tiny'])
+
+  // Oversize result auto-folds <= 2048 B preserving small sibling and unfoldability.
+  const {stdout:fOut} = await runEnv({FREEHAND_SESSION:home,FH_CODE_MAX_BYTES:'2048',FH_CODE_AUTO_FOLD:'1'})
+  const folded = JSON.parse(fOut)
+  assert.ok(Buffer.byteLength(fOut.trim())<=2048)
+  assert.equal(folded.values[0],'ok')
+  assert.equal(folded.values[1].$folded,true)
+  const {stdout:uOut} = await exec(process.execPath,['cli.js','unfold',folded.folded.id],{
+    env:{...process.env,FREEHAND_SESSION:home},
+  })
+  assert.ok(JSON.parse(uOut).text.includes('ZZZ'))
+})
