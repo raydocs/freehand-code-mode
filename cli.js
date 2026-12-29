@@ -115,9 +115,10 @@ async function outputText(text, bytes) {
     const foldedJson = await fold(JSON.stringify(text), effBytes)
     const parsed = JSON.parse(foldedJson)
     const id = parsed.folded?.id
-    const footer = `\n...[folded ${meter.rawBytes} bytes -> id=${id}; run: fh-code unfold ${id}]`
+    const unfoldCmd = effBytes < 8192 ? `FH_CODE_MAX_BYTES=8192 fh-code unfold ${id}` : `fh-code unfold ${id}`
+    const footer = `\n...[folded ${meter.rawBytes} bytes -> id=${id}; run: ${unfoldCmd}]`
     const footerBytes = Buffer.byteLength(footer)
-    const headBudget = Math.max(0, effBytes - footerBytes)
+    const headBudget = Math.max(0, effBytes - footerBytes - 1)
     out = headBudget > 0 ? truncateUtf8(text, headBudget) + footer : footer.trimStart()
   }
   meter.returnedBytes = Buffer.byteLength(out)

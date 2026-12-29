@@ -1,4 +1,5 @@
-import { readdir, readFile } from 'node:fs/promises'
+import { constants } from 'node:fs'
+import { open, readdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { homedir } from 'node:os'
 import { parseArgs } from 'node:util'
@@ -10,9 +11,11 @@ const avg = (rows, key) => {
   return Number((vals.reduce((n, v) => n + v, 0) / vals.length).toFixed(key === 'usd' ? 4 : 1))
 }
 
+const fhCodeExecRe = /(?:^|[;\n|&]\s*|\(\s*|\b(?:env|exec|time|command|nohup)\s+)(?:\S*\/)?fh-code(?:\s|$)/
+
 function classifyCommand(cmd, counts) {
   if (!cmd) return
-  if (cmd.includes('fh-code')) counts.fhCode++
+  if (fhCodeExecRe.test(cmd)) counts.fhCode++
   if (cmd.includes('sed -n') || cmd.includes('nl -ba') || cmd.includes('cat ')) counts.sliceRead++
   if (cmd.includes('rg ')) counts.rg++
   if (cmd.includes('review-test')) counts.reviewTest++
@@ -21,22 +24,31 @@ function classifyCommand(cmd, counts) {
 
 async function readMetrics(path) {
   const out = {calls: 0, readBytes: 0, rawBytes: 0, returnedBytes: 0, savedBytes: 0, folds: 0, restores: 0, ms: 0}
-  const raw = await readFile(path, 'utf8').catch(() => '')
-  if (!raw) return out
-  for (const line of raw.split('\n')) {
-    if (!line.trim()) continue
-    try {
-      const row = JSON.parse(line)
-      out.calls += Number(row.calls) || 0
-      out.readBytes += Number(row.readBytes) || 0
-      out.rawBytes += Number(row.rawBytes) || 0
-      out.returnedBytes += Number(row.returnedBytes) || 0
-      out.folds += Number(row.folds) || 0
-      out.restores += Number(row.restores) || 0
-      out.ms += Number(row.ms) || 0
-    } catch {
-      // Ignore partial trailing lines from active sessions.
+  let handle
+  try {
+    handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+    const info = await handle.stat()
+    if (!info.isFile() || info.uid !== process.getuid() || (info.mode & 0o077) || info.nlink !== 1) return out
+    const raw = await handle.readFile('utf8')
+    for (const line of raw.split('\n')) {
+      if (!line.trim()) continue
+      try {
+        const row = JSON.parse(line)
+        out.calls += Number(row.calls) || 0
+        out.readBytes += Number(row.readBytes) || 0
+        out.rawBytes += Number(row.rawBytes) || 0
+        out.returnedBytes += Number(row.returnedBytes) || 0
+        out.folds += Number(row.folds) || 0
+        out.restores += Number(row.restores) || 0
+        out.ms += Number(row.ms) || 0
+      } catch {
+        // Ignore partial trailing lines from active sessions.
+      }
     }
+  } catch {
+    return out
+  } finally {
+    await handle?.close().catch(() => {})
   }
   out.savedBytes = Math.max(0, out.rawBytes - out.returnedBytes)
   return out
@@ -49,7 +61,7 @@ async function readJournal(path) {
   const raw = await readFile(path, 'utf8').catch(() => '')
   if (!raw) return {commands, bashChars, bashDurationS}
   for (const line of raw.split('\n')) {
-    if (!line.trim()) continue
+    if (!line.includes('"tool_call"') && !line.includes('"tool_result"')) continue
     try {
       const ev = JSON.parse(line)
       if (ev.kind === 'tool_call' && ev.tool === 'bash') {
@@ -133,7 +145,6 @@ export async function evalSessions(args) {
   const withFhCode = rows.filter(r => r.fhCodeCalls > 0)
   const bashOnly = rows.filter(r => r.fhCodeCalls === 0)
   const result = {
-    home,
     scanned: ids.length,
     sessions: rows,
     cohorts: {

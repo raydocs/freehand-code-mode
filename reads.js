@@ -1,4 +1,4 @@
-import { open, readdir, stat } from 'node:fs/promises'
+import { open, readdir, lstat, stat } from 'node:fs/promises'
 import { constants } from 'node:fs'
 import { join, relative } from 'node:path'
 import { parseArgs } from 'node:util'
@@ -58,6 +58,7 @@ export function grep(s,match,{regex=false,context=0,numbered:isNum=false,startLi
 }
 
 function sliceLines(text, start, end) {
+  lines('', start, end)
   const all = text === '' ? [] : text.replace(/\r?\n$/, '').split(/\r?\n/)
   const selected = all.slice(start - 1, end)
   return {
@@ -94,14 +95,15 @@ async function readText(path,{range,ranges,match,regex,context=0,numbered:isNum=
     }
     const parts = []
     for (const [start, end] of effRanges) {
-      const seg = sliceLines(fullText, start, end)
       if (match!==undefined) {
+        const seg = sliceLines(fullText, start, end)
         // Preserve a real selected blank line (count === 1, text === '') as '\n' so grep matches '^$'.
         const input = seg.count === 1 && seg.text === '' ? '\n' : seg.text
         const hit = grep(input,match,{regex:Boolean(regex),context,numbered:Boolean(isNum),startLine:start})
         if (hit) parts.push(hit)
       } else {
-        parts.push(isNum ? numbered(seg.text,start) : seg.text)
+        const segText = lines(fullText, start, end)
+        parts.push(isNum ? numbered(segText,start) : segText)
       }
     }
     return parts.join(match!==undefined ? '\n--\n' : '\n...\n')
@@ -148,8 +150,8 @@ async function expandTargets(targets, allowDirs) {
   }
   for (const t of targets) {
     if (!t.explicitRange) {
-      const st = await stat(t.path).catch(()=>null)
-      if (st?.isDirectory()) {
+      const lst = await lstat(t.path).catch(()=>null)
+      if (lst?.isDirectory()) {
         await walk(t.path, t.path)
         continue
       }

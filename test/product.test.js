@@ -230,14 +230,21 @@ test('auto preserves sliced blank lines, supports multi-range slices, directory 
   const dirNoMatch = await run(['auto','--','src'])
   assert.ok(dirNoMatch.errors[0])
 
-  // Plain-text folding honors byte budget and saves an unfoldable snapshot.
+  // Plain-text folding honors byte budget (including trailing newline) and saves an unfoldable snapshot.
   await writeFile(join(cwd,'big.txt'),'line\n'.repeat(1200))
   const foldedText = await runRaw(['auto','-t','--fold','--','big.txt'])
-  assert.ok(Buffer.byteLength(foldedText.trim()) <= 512)
+  assert.ok(Buffer.byteLength(foldedText) <= 512)
+  assert.match(foldedText,/FH_CODE_MAX_BYTES=8192 fh-code unfold /)
   const m = /id=(f_[0-9a-f]+)/.exec(foldedText)
   assert.ok(m, 'expected fold ID in footer: '+foldedText)
   const unfolded = await run(['unfold',m[1]])
   assert.match(unfolded.text,/==> big\.txt <==/)
+
+  // Symlinked root directory is not followed, and [0,1] range rejects.
+  await symlink(join(cwd,'src'),join(cwd,'src-link'))
+  const symOut = await runRaw(['auto','-t','--match','function target','--','src-link'])
+  assert.doesNotMatch(symOut,/src-link\/hit\.js/)
+  await assert.rejects(run(['-',join(cwd,'blank.txt')],`return fh.read(args[0],{range:[0,1]})`),/line range/)
 
   // Expanded directory cap > 128 files fails cleanly.
   await mkdir(join(cwd,'many'))
@@ -261,7 +268,7 @@ test('FH_CODE_STATS=1 auto-creates numeric metrics and eval sessions aggregates 
   await mkdir(join(s2,'log'),{recursive:true})
   await put(join(s1,'config.json'),{model:'gpt-6.3-astra',context_window:200000})
   await put(join(s1,'.state','meta.json'),{status:'done',model_calls:4,bash_calls:3,input_tokens:1000,cached_tokens:500,output_tokens:100,last_context_tokens:800,cost_usd:0.5,cost_known:true})
-  await writeFile(join(s1,'.state','fh-code-metrics.jsonl'),JSON.stringify({calls:2,readBytes:5000,rawBytes:4000,returnedBytes:1000,folds:1,restores:0,ms:50})+'\n')
+  await writeFile(join(s1,'.state','fh-code-metrics.jsonl'),JSON.stringify({calls:2,readBytes:5000,rawBytes:4000,returnedBytes:1000,folds:1,restores:0,ms:50})+'\n',{mode:0o600})
   await writeFile(join(s1,'log','journal.jsonl'),[
     {kind:'tool_call',tool:'bash',args:JSON.stringify({command:'fh-code auto -t -n -- secret_file.go:1-10'})},
     {kind:'tool_result',tool:'bash',chars:1000,duration_s:0.2},
@@ -272,15 +279,18 @@ test('FH_CODE_STATS=1 auto-creates numeric metrics and eval sessions aggregates 
   await writeFile(join(s2,'log','journal.jsonl'),[
     {kind:'tool_call',tool:'bash',args:JSON.stringify({command:'nl -ba secret_other.go | sed -n 1,50p'})},
     {kind:'tool_result',tool:'bash',chars:4000,duration_s:0.4},
-    {kind:'tool_call',tool:'bash',args:JSON.stringify({command:'rg -n secret_sym'})},
+    {kind:'tool_call',tool:'bash',args:JSON.stringify({command:'rg -n fh-code secret_sym'})},
     {kind:'tool_result',tool:'bash',chars:500,duration_s:0.1},
   ].map(JSON.stringify).join('\n')+'\n')
+  await symlink(join(s1,'.state','fh-code-metrics.jsonl'),join(s2,'.state','fh-code-metrics.jsonl'))
 
   const report = await run(['eval','sessions','--home',fhHome,'--limit','10','--json'],undefined,{env})
+  assert.equal(report.home,undefined)
   assert.equal(report.cohorts.withFhCode.sessions,1)
   assert.equal(report.cohorts.bashOnly.sessions,1)
   assert.equal(report.cohorts.withFhCode.totalFhSavedBytes,3000)
   assert.equal(report.cohorts.bashOnly.commands.sliceRead,1)
   assert.equal(report.cohorts.bashOnly.commands.rg,1)
+  assert.equal(report.cohorts.bashOnly.commands.fhCode,0)
   assert.doesNotMatch(JSON.stringify(report),/secret_file|secret_other|secret_sym/)
 })
