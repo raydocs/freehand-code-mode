@@ -226,3 +226,14 @@ test('fh.grep returns empty string on empty input and still validates regex', ()
   assert.equal(fh.grep('\n', '^$', {regex: true, numbered: true}), '1: ')
   assert.throws(() => fh.grep('', '[bad', {regex: true}), SyntaxError)
 })
+
+test('inline -e/--eval runs JS without stdin or temp files and supports --fold', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'fh-inline-'))
+  t.after(() => rmSync(dir, {recursive: true, force: true}))
+  const out = await run(process.execPath, ['cli.js', '-e', 'return args.map(Number)', '1', '2', '3'])
+  assert.deepEqual(JSON.parse(out), [1, 2, 3])
+  const env = {...process.env, FREEHAND_SESSION: dir}
+  const folded = JSON.parse(await run(process.execPath, ['cli.js', '--fold', '512', '-e', 'return "z".repeat(2000)'], {env}))
+  assert.ok(folded.folded.id)
+  await assert.rejects(run(process.execPath, ['cli.js', '-e']), /Expected JavaScript source/)
+})

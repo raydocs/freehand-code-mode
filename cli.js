@@ -12,9 +12,10 @@ const help = `Freehand Code Mode  ·  local tools, bounded results
   fh-code demo [--html FILE] [--json]      offline, no models or API keys
   fh-code eval plan skill|workers TASK...  create a matched study template
   fh-code eval score TRIALS.json           compare matched Freehand sessions
-  fh-code eval sessions [--home DIR] [--limit N] [--json]  real session telemetry
-  fh-code auto [--plan] [--fold] [-t|--text] [-n|--numbered] [--match TEXT | --regex RE] [-C|--context N] [--lines A:B] -- FILE[:A-B[,C-D]]...|DIR
-  fh-code [--fold BYTES|auto] <file.js|-> [args...]
+  fh-code eval sessions [--home DIR] [--limit N|--all] [--json]  real session telemetry
+  fh-code auto [--plan] [--fold] [-t|--text] [-n|--numbered] [-o|--outline] [--rev REF] [--match TEXT | --regex RE] [-C|--context N] [--lines A:B] -- FILE[:A-B[,C-D]]...|DIR
+  fh-code [--fold BYTES|auto] (-e|--eval CODE | <file.js|->) [args...]
+  fh-code compact [--dry-run] [--keep-last N] [--min-chars N]
   fh-code unfold ID [OFFSET]               page through a saved result
   fh-code check -- COMMAND [ARGS...]       quiet success, first diagnostic and failure tail
   fh-code route [--lead astra|opus] -- TASK    local decision only
@@ -51,6 +52,7 @@ async function main() {
   if (file==='stats') return output(await stats(args))
   if (file==='budget') return output(await budget())
   if (file==='checkpoint') return output(await (await import('./project.js')).checkpoint(args))
+  if (file==='compact') return output(await (await import('./compact.js')).compact(args))
   measured = true
   if (file==='lessons') return output(await (await import('./project.js')).lessons(args.join(' ')))
   if (file==='check') {
@@ -62,15 +64,19 @@ async function main() {
     const {result,bytes,plainText} = await tools.fh.auto(args,tools.gather)
     return plainText ? outputText(result,bytes) : output(result,bytes)
   }
-  let bytes = null, script = file
+  let bytes = null, script = file, inlineSource = null
   if (file==='--fold') {
     const size = args.shift()
     bytes = foldBudget(size==='auto' ? String((await budget()).bytes) : size)
     script = args.shift()
     if (!script) throw Error('Expected a script or search after --fold BYTES')
   }
+  if (script==='-e' || script==='--eval') {
+    inlineSource = args.shift()
+    if (inlineSource===undefined) throw Error('Expected JavaScript source after -e/--eval')
+  }
   globalThis.console = new Console(process.stderr)
-  return output(await executeProgram(script),bytes)
+  return output(await executeProgram(script, inlineSource),bytes)
 }
 
 function maxOutputBytes() {
@@ -135,7 +141,12 @@ async function output(value,bytes) {
   process.stdout.write(text+'\n')
 }
 
-async function executeProgram(script) {
+async function executeProgram(script, inlineSource = null) {
+  if (inlineSource !== null) {
+    const AsyncFunction = (async () => {}).constructor
+    const execute = new AsyncFunction(...Object.keys(tools), 'args', '"use strict";\n' + inlineSource)
+    return execute(...Object.values(tools), args)
+  }
   if (script==='search' || script==='discover') {
     if (!args.length) throw new Error('Expected a Freehand MCP server name')
     return tools.search(args[0], args.slice(1).join(' '), {brief:script==='discover'})

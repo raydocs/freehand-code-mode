@@ -1,13 +1,44 @@
 import { open, readdir, lstat, stat } from 'node:fs/promises'
 import { constants } from 'node:fs'
-import { join, relative } from 'node:path'
-import { parseArgs } from 'node:util'
+import { execFile } from 'node:child_process'
+import { extname, isAbsolute, join, relative, resolve } from 'node:path'
+import { parseArgs, promisify } from 'node:util'
 import { foldBudget } from './fold.js'
 import { meter, budget } from './usage.js'
 
+const execFileAsync = promisify(execFile)
 const maxFile = 8*1024*1024
 const maxTargets = 128
-const skipDirs = new Set(['.git','node_modules','.venv','venv','__pycache__','.next','dist','build'])
+const skipDirs = new Set(['.git','node_modules','.venv','venv','__pycache__','.next','dist','build','vendor'])
+
+const outlinePatterns = {
+  '.go': /^(?:func|type|const|var)\b/,
+  '.py': /^[ \t]{0,4}(?:async\s+def|def|class)\s+[A-Za-z_]/,
+  '.js': /^(?:export\s+(?:default\s+)?)?(?:async\s+)?(?:function\*?\s+[A-Za-z_$]|class\s+[A-Za-z_$]|(?:const|let|var)\s+[A-Za-z_$][A-Za-z0-9_$]*\s*=)/,
+  '.rs': /^[ \t]{0,4}(?:pub(?:\([^)]*\))?\s+)?(?:async\s+|unsafe\s+|const\s+)*(?:fn|struct|enum|trait|impl|mod|type)\b/,
+  '.swift': /^[ \t]{0,4}(?:(?:public|internal|private|fileprivate|open|final|static|@MainActor)\s+)*(?:struct|class|enum|protocol|actor|extension|func)\b/,
+}
+outlinePatterns['.mjs'] = outlinePatterns['.js']
+outlinePatterns['.cjs'] = outlinePatterns['.js']
+outlinePatterns['.jsx'] = outlinePatterns['.js']
+outlinePatterns['.ts'] = /^(?:export\s+(?:default\s+)?)?(?:async\s+)?(?:function\*?\s+[A-Za-z_$]|class\s+[A-Za-z_$]|(?:const|let|var|type|interface|enum)\s+[A-Za-z_$][A-Za-z0-9_$]*\s*(?:=|<|\{|:))/
+outlinePatterns['.tsx'] = outlinePatterns['.ts']
+const fallbackOutline = /^(?:export\s+(?:default\s+)?)?(?:async\s+)?(?:func|def|class|function|struct|enum|interface|trait|impl)\s+[A-Za-z_$]/
+
+export function outline(text, filename = '', startLine = 1) {
+  if (!Number.isSafeInteger(startLine) || startLine < 1) throw Error('Expected a positive start line')
+  if (text === '') return ''
+  const re = outlinePatterns[extname(filename).toLowerCase()] ?? fallbackOutline
+  const all = text.replace(/\r?\n$/, '').split(/\r?\n/)
+  const out = []
+  for (let i = 0; i < all.length; i++) {
+    const raw = all[i]
+    if (!re.test(raw)) continue
+    const indent = /^[ \t]{2,4}/.exec(raw)?.[0] ? '  ' : ''
+    out.push(`${startLine + i}: ${indent}${raw.trim().slice(0, 120)}`)
+  }
+  return out.join('\n')
+}
 
 export function lines(text, start=1, end=Infinity) {
   if (!Number.isSafeInteger(start) || start<1 || (end!==Infinity && !Number.isSafeInteger(end)) || end<start)
@@ -68,11 +99,44 @@ function sliceLines(text, start, end) {
   }
 }
 
+function formatBuffer(data, path, {range,ranges,match,regex,context=0,numbered:isNum=false,outline:isOutline=false,skipBinary=false}={}) {
+  meter.readBytes += data.length
+  if (data.includes(0)) {
+    if (skipBinary) return ''
+    throw Error('Expected a text file')
+  }
+  const fullText = data.toString('utf8')
+  const effRanges = ranges ?? (range ? [range] : null)
+  if (!effRanges) {
+    if (isOutline) return outline(fullText, path, 1)
+    if (match!==undefined) return grep(fullText,match,{regex:Boolean(regex),context,numbered:Boolean(isNum),startLine:1})
+    return isNum ? numbered(fullText,1) : fullText
+  }
+  const parts = []
+  for (const [start, end] of effRanges) {
+    if (isOutline) {
+      const segText = lines(fullText, start, end)
+      const hit = outline(segText, path, start)
+      if (hit) parts.push(hit)
+    } else if (match!==undefined) {
+      const seg = sliceLines(fullText, start, end)
+      // Preserve a real selected blank line (count === 1, text === '') as '\n' so grep matches '^$'.
+      const input = seg.count === 1 && seg.text === '' ? '\n' : seg.text
+      const hit = grep(input,match,{regex:Boolean(regex),context,numbered:Boolean(isNum),startLine:start})
+      if (hit) parts.push(hit)
+    } else {
+      const segText = lines(fullText, start, end)
+      parts.push(isNum ? numbered(segText,start) : segText)
+    }
+  }
+  return parts.join((match!==undefined || isOutline) ? '\n--\n' : '\n...\n')
+}
+
 export async function read(path,options) {
   return readText(path,options)
 }
-async function readText(path,{range,ranges,match,regex,context=0,numbered:isNum=false,signal,skipBinary=false}={},batch) {
-  signal?.throwIfAborted()
+async function readText(path,opts={},batch) {
+  opts.signal?.throwIfAborted()
   const file = await open(path,constants.O_RDONLY|constants.O_NONBLOCK)
   try {
     const info = await file.stat()
@@ -81,47 +145,87 @@ async function readText(path,{range,ranges,match,regex,context=0,numbered:isNum=
       if (batch.remaining<info.size) throw Error('Batch exceeds 32 MiB. Narrow the file list.')
       batch.remaining -= info.size
     }
-    const data = await file.readFile(signal ? {signal} : undefined)
-    meter.readBytes += data.length
-    if (data.includes(0)) {
-      if (skipBinary) return ''
-      throw Error('Expected a text file')
-    }
-    const fullText = data.toString('utf8')
-    const effRanges = ranges ?? (range ? [range] : null)
-    if (!effRanges) {
-      if (match!==undefined) return grep(fullText,match,{regex:Boolean(regex),context,numbered:Boolean(isNum),startLine:1})
-      return isNum ? numbered(fullText,1) : fullText
-    }
-    const parts = []
-    for (const [start, end] of effRanges) {
-      if (match!==undefined) {
-        const seg = sliceLines(fullText, start, end)
-        // Preserve a real selected blank line (count === 1, text === '') as '\n' so grep matches '^$'.
-        const input = seg.count === 1 && seg.text === '' ? '\n' : seg.text
-        const hit = grep(input,match,{regex:Boolean(regex),context,numbered:Boolean(isNum),startLine:start})
-        if (hit) parts.push(hit)
-      } else {
-        const segText = lines(fullText, start, end)
-        parts.push(isNum ? numbered(segText,start) : segText)
-      }
-    }
-    return parts.join(match!==undefined ? '\n--\n' : '\n...\n')
+    const data = await file.readFile(opts.signal ? {signal:opts.signal} : undefined)
+    return formatBuffer(data, path, opts)
   } finally { await file.close() }
 }
+
+async function readRevText(gitPath, rev, opts={}, batch) {
+  opts.signal?.throwIfAborted()
+  let data
+  try {
+    const res = await execFileAsync('git', ['--no-optional-locks', 'cat-file', '-p', `${rev}:${gitPath}`], {
+      encoding: 'buffer',
+      maxBuffer: maxFile + 1024,
+      signal: opts.signal,
+    })
+    data = res.stdout
+  } catch (err) {
+    if (err.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') throw Error('Expected a regular file up to 8 MiB')
+    throw Error(`Cannot read ${rev}:${gitPath}`)
+  }
+  if (data.length > maxFile) throw Error('Expected a regular file up to 8 MiB')
+  if (batch) {
+    if (batch.remaining < data.length) throw Error('Batch exceeds 32 MiB. Narrow the file list.')
+    batch.remaining -= data.length
+  }
+  return formatBuffer(data, gitPath, opts)
+}
+
 export async function json(path) { return JSON.parse(await read(path)) }
 
-async function parseTarget(raw) {
+function validateRev(rev) {
+  if (typeof rev !== 'string' || !rev || rev.startsWith('-') || /[\x00\r\n]/.test(rev) || rev.length > 256)
+    throw Error('Invalid --rev value')
+}
+
+async function resolveGitRoot() {
+  const {stdout} = await execFileAsync('git', ['--no-optional-locks', 'rev-parse', '--show-toplevel'], {encoding:'utf8'})
+  return stdout.trim()
+}
+
+function normalizeGitPath(rawPath, repoRoot) {
+  let p = rawPath
+  if (isAbsolute(p)) {
+    const rel = relative(repoRoot, resolve(p))
+    if (!rel || rel.startsWith('..') || isAbsolute(rel)) throw Error(`Path outside Git repository: ${rawPath}`)
+    p = rel
+  }
+  p = p.replace(/\\/g, '/').replace(/^(?:\.\/)+/, '').replace(/\/+$/, '')
+  if (p === '.' || p === '') return ''
+  if (p.split('/').some(seg => seg === '..')) throw Error(`Invalid path for --rev: ${rawPath}`)
+  return p
+}
+
+async function revExists(rev, gitPath) {
+  try {
+    await execFileAsync('git', ['--no-optional-locks', 'cat-file', '-e', `${rev}:${gitPath}`])
+    return true
+  } catch {
+    return false
+  }
+}
+
+async function parseTarget(raw, rev, repoRoot) {
   const m = /^(.+):(\d+[-:]\d+(?:,\d+[-:]\d+)*)$/.exec(raw)
-  if (!m) return {path:raw,ranges:null,label:raw,explicitRange:false}
-  const existsAsFile = await stat(raw).then(st=>st.isFile()).catch(()=>false)
-  if (existsAsFile) return {path:raw,ranges:null,label:raw,explicitRange:false}
+  if (!m) {
+    const gitPath = rev ? normalizeGitPath(raw, repoRoot) : null
+    return {path:raw,gitPath,ranges:null,label:raw,explicitRange:false}
+  }
+  const literalExists = rev
+    ? await revExists(rev, normalizeGitPath(raw, repoRoot))
+    : await stat(raw).then(st=>st.isFile()).catch(()=>false)
+  if (literalExists) {
+    const gitPath = rev ? normalizeGitPath(raw, repoRoot) : null
+    return {path:raw,gitPath,ranges:null,label:raw,explicitRange:false}
+  }
   const ranges = m[2].split(',').map(seg=>{
     const [a,b] = seg.split(/[-:]/).map(Number)
     lines('',a,b)
     return [a,b]
   })
-  return {path:m[1],ranges,label:raw,explicitRange:true}
+  const gitPath = rev ? normalizeGitPath(m[1], repoRoot) : null
+  return {path:m[1],gitPath,ranges,label:raw,explicitRange:true}
 }
 
 async function expandTargets(targets, allowDirs) {
@@ -143,7 +247,7 @@ async function expandTargets(targets, allowDirs) {
       if (!st || !st.isFile() || st.size > maxFile) continue
       const rel = relative(rootLabel, full)
       const label = rootLabel === '.' ? rel : join(rootLabel, rel)
-      out.push({path:full,ranges:null,label,explicitRange:false,skipBinary:true})
+      out.push({path:full,gitPath:null,ranges:null,label,explicitRange:false,skipBinary:true})
       if (out.length > maxTargets)
         throw Error('Expanded file list exceeds 128 files; narrow the directory or path list')
     }
@@ -163,19 +267,53 @@ async function expandTargets(targets, allowDirs) {
   return out
 }
 
-function formatText(targets, result, hasMatch) {
+async function expandRevTargets(targets, rev, allowDirs) {
+  if (!allowDirs) return targets.map(t => ({...t, label: `${rev}:${t.label}`}))
+  const out = []
+  for (const t of targets) {
+    if (!t.explicitRange) {
+      let objType = ''
+      try {
+        const res = await execFileAsync('git', ['--no-optional-locks', 'cat-file', '-t', `${rev}:${t.gitPath}`], {encoding:'utf8'})
+        objType = res.stdout.trim()
+      } catch {
+        objType = ''
+      }
+      if (objType === 'tree') {
+        const lsArgs = ['--no-optional-locks', 'ls-tree', '-r', '-z', '--name-only', rev]
+        if (t.gitPath) lsArgs.push('--', t.gitPath)
+        const {stdout} = await execFileAsync('git', lsArgs, {encoding:'utf8', maxBuffer:8*1024*1024})
+        const files = stdout.split('\0').filter(Boolean)
+          .filter(f => !f.split('/').some(seg => skipDirs.has(seg)))
+          .sort()
+        for (const f of files) {
+          out.push({path:f,gitPath:f,ranges:null,label:`${rev}:${f}`,explicitRange:false,skipBinary:true})
+          if (out.length > maxTargets)
+            throw Error('Expanded file list exceeds 128 files; narrow the directory or path list')
+        }
+        continue
+      }
+    }
+    out.push({...t, label: `${rev}:${t.label}`})
+    if (out.length > maxTargets)
+      throw Error('Expanded file list exceeds 128 files; narrow the directory or path list')
+  }
+  return out
+}
+
+function formatText(targets, result, omitEmpty, emptyMsg) {
   const blocks = []
   for (let i=0; i<targets.length; i++) {
     const label = targets[i].label
     if (Object.hasOwn(result.errors, i)) {
       blocks.push(`==> [ERROR] ${label}: ${result.errors[i].message} <==`)
-    } else if (hasMatch && result.values[i] === '') {
+    } else if (omitEmpty && result.values[i] === '') {
       continue
     } else {
       blocks.push(`==> ${label} <==\n${result.values[i]}`)
     }
   }
-  if (!blocks.length && hasMatch) return '(no matches)'
+  if (!blocks.length && omitEmpty) return emptyMsg
   return blocks.join('\n\n')
 }
 
@@ -185,19 +323,23 @@ export async function auto(args,gather) {
     fold:{type:'boolean'},
     text:{type:'boolean',short:'t'},
     numbered:{type:'boolean',short:'n'},
+    outline:{type:'boolean',short:'o'},
+    rev:{type:'string'},
     match:{type:'string'},
     regex:{type:'string'},
     context:{type:'string',short:'C'},
     lines:{type:'string'},
   }})
   if (!paths.length || paths.length>maxTargets)
-    throw Error('Usage: fh-code auto [--plan] [--fold] [-t|--text] [-n|--numbered] [--match TEXT | --regex RE] [-C|--context N] [--lines A:B] -- FILE[:A-B[,C-D]]...|DIR (1–128)')
+    throw Error('Usage: fh-code auto [--plan] [--fold] [-t|--text] [-n|--numbered] [-o|--outline] [--rev REF] [--match TEXT | --regex RE] [-C|--context N] [--lines A:B] -- FILE[:A-B[,C-D]]...|DIR (1–128)')
   if (values.text && values.plan)
     throw Error('--text cannot be combined with --plan')
   if (values.match!==undefined && values.regex!==undefined)
     throw Error('Use either --match or --regex, not both')
   const useRegex = values.regex!==undefined
   const matchExpr = useRegex ? values.regex : values.match
+  if (values.outline && (values.plan || matchExpr!==undefined))
+    throw Error('--outline cannot be combined with --plan, --match, or --regex')
   let context = 0
   if (values.context!==undefined) {
     if (matchExpr===undefined) throw Error('--context requires --match or --regex')
@@ -210,6 +352,7 @@ export async function auto(args,gather) {
     regex:useRegex,
     context,
     numbered:Boolean(values.numbered),
+    outline:Boolean(values.outline),
   }
   if (values.lines!==undefined) {
     if (!/^\d+:\d+$/.test(values.lines)) throw Error('Expected --lines A:B')
@@ -217,12 +360,32 @@ export async function auto(args,gather) {
     lines('',...baseOptions.range)
   }
   if (matchExpr!==undefined) grep('',matchExpr,{regex:useRegex,context})
-  const parsed = await Promise.all(paths.map(parseTarget))
-  const targets = await expandTargets(parsed, matchExpr!==undefined)
+  let rev = null, repoRoot = null
+  if (values.rev !== undefined) {
+    validateRev(values.rev)
+    try {
+      await execFileAsync('git', ['--no-optional-locks', 'rev-parse', '--verify', '--end-of-options', `${values.rev}^{commit}`])
+    } catch {
+      throw Error(`Unknown Git revision: ${values.rev}`)
+    }
+    rev = values.rev
+    repoRoot = await resolveGitRoot()
+  }
+  const parsed = await Promise.all(paths.map(p => parseTarget(p, rev, repoRoot)))
+  const allowDirs = matchExpr!==undefined || Boolean(values.outline)
+  const targets = rev
+    ? await expandRevTargets(parsed, rev, allowDirs)
+    : await expandTargets(parsed, allowDirs)
   const policy = await budget()
   const concurrency = targets.length>=3 ? 3 : 1
   if (values.plan) {
-    const {values:sizes,errors} = await gather(targets,async t=>(await stat(t.path)).size)
+    const {values:sizes,errors} = await gather(targets, async t => {
+      if (rev) {
+        const {stdout} = await execFileAsync('git', ['--no-optional-locks', 'cat-file', '-s', `${rev}:${t.gitPath}`], {encoding:'utf8'})
+        return Number(stdout.trim())
+      }
+      return (await stat(t.path)).size
+    })
     const inputBytes = sizes.reduce((n,x)=>n+(x??0),0)
     const large = inputBytes>policy.bytes
     return {plan:true,result:{strategy:large?'filter-first':concurrency===1?'bash':'gather',concurrency,inputBytes,
@@ -233,11 +396,16 @@ export async function auto(args,gather) {
   const batch = {remaining:32*1024*1024}
   const result = await gather(
     targets,
-    t=>readText(t.path,{...baseOptions,ranges:t.ranges??(baseOptions.range?[baseOptions.range]:null),skipBinary:Boolean(t.skipBinary)},batch),
+    t => {
+      const opts = {...baseOptions,ranges:t.ranges??(baseOptions.range?[baseOptions.range]:null),skipBinary:Boolean(t.skipBinary)}
+      return rev ? readRevText(t.gitPath, rev, opts, batch) : readText(t.path, opts, batch)
+    },
     concurrency,
   )
   if (values.text) {
-    return {result:formatText(targets, result, matchExpr!==undefined), bytes, plainText:true}
+    const omitEmpty = matchExpr!==undefined || Boolean(values.outline)
+    const emptyMsg = values.outline ? '(no declarations)' : '(no matches)'
+    return {result:formatText(targets, result, omitEmpty, emptyMsg), bytes, plainText:true}
   }
   return {result,bytes}
 }

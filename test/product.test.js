@@ -294,3 +294,115 @@ test('FH_CODE_STATS=1 auto-creates numeric metrics and eval sessions aggregates 
   assert.equal(report.cohorts.bashOnly.commands.fhCode,0)
   assert.doesNotMatch(JSON.stringify(report),/secret_file|secret_other|secret_sym/)
 })
+
+test('auto -o extracts declarations, --rev reads git commits safely, and eval sessions tracks v0.13 counters', async t => {
+  const {cwd,env,run} = await setup(t)
+  const runRaw = async argv => {
+    const {stdout,stderr} = await exec(process.execPath,[cli,...argv],{cwd,env,timeout:15000})
+    assert.equal(stderr,'')
+    return stdout
+  }
+  const git = (...a) => exec('git',a,{cwd,env})
+  await git('init','-q')
+  await mkdir(join(cwd,'code'),{recursive:true})
+  await writeFile(join(cwd,'code','svc.go'),'package svc\n\ntype Server struct{}\n\nfunc Run() error { return nil }\n')
+  await writeFile(join(cwd,'code','app.py'),'class App:\n  def start(self):\n    pass\n\nasync def main():\n  pass\n')
+  await writeFile(join(cwd,'code','mod.js'),'export function greet(x) { return x }\nconst helper = () => 1\n')
+  await writeFile(join(cwd,'code','lib.rs'),'pub struct Cfg {}\npub async fn run() {}\n')
+  await writeFile(join(cwd,'code','empty.txt'),'just plain prose\n')
+  await git('add','code')
+  await git('-c','user.name=Test','-c','user.email=test@example.invalid','commit','-qm','v1')
+  const v1 = (await git('rev-parse','HEAD')).stdout.trim()
+
+  await writeFile(join(cwd,'code','svc.go'),'package svc\n\nfunc Changed() {}\n')
+  await git('add','code/svc.go')
+  await git('-c','user.name=Test','-c','user.email=test@example.invalid','commit','-qm','v2')
+
+  const outlined = await runRaw(['auto','-t','-o','--','code'])
+  assert.match(outlined,/==> code\/svc\.go <==\n3: func Changed\(\) \{\}/)
+  assert.match(outlined,/==> code\/app\.py <==\n1: class App:\n2:   def start\(self\):/)
+  assert.match(outlined,/==> code\/mod\.js <==\n1: export function greet\(x\)/)
+  assert.match(outlined,/==> code\/lib\.rs <==\n1: pub struct Cfg \{\}\n2: pub async fn run\(\) \{\}/)
+  assert.doesNotMatch(outlined,/empty\.txt/)
+  await assert.rejects(runRaw(['auto','-o','--match','func','--','code/svc.go']),/cannot be combined/)
+
+  const revSlice = await runRaw(['auto','-t','-n','--rev',v1,'--','code/svc.go:3-5'])
+  assert.match(revSlice,/==> .*:code\/svc\.go:3-5 <==\n3: type Server struct\{\}\n4: \n5: func Run\(\) error \{ return nil \}/)
+  const revOutline = await runRaw(['auto','-t','-o','--rev',v1,'--','code'])
+  assert.match(revOutline,/5: func Run\(\) error/)
+  const revRegex = await runRaw(['auto','-t','-n','--rev',v1,'--regex','func Run','--','code'])
+  assert.match(revRegex,/5: func Run\(\) error/)
+  await assert.rejects(runRaw(['auto','--rev=--bad-flag','--','code/svc.go']),/Invalid --rev/)
+  await assert.rejects(runRaw(['auto','--rev','no_such_commit_xyz','--','code/svc.go']),/Unknown Git revision/)
+
+  // Deep v0.13 session counters without filename leakage.
+  const fhHome = join(cwd,'fh-v13')
+  const sx = join(fhHome,'sessions','sx')
+  await mkdir(join(sx,'.state'),{recursive:true})
+  await mkdir(join(sx,'log'),{recursive:true})
+  await put(join(sx,'config.json'),{model:'gpt-6.3-astra'})
+  await put(join(sx,'.state','meta.json'),{status:'done',model_calls:5,bash_calls:4,transcript_edits:2,last_context_tokens:150000,input_tokens:50000,cost_usd:1.2,cost_known:true})
+  await writeFile(join(sx,'log','journal.jsonl'),[
+    {kind:'tool_call',tool:'bash',args:JSON.stringify({command:'fh-code auto -t -o -- secret_alpha.go'})},
+    {kind:'tool_result',tool:'bash',chars:45000,duration_s:0.3,exit_code:0,killed:false},
+    {kind:'tool_call',tool:'bash',args:JSON.stringify({command:'fh-code -e "return 1" secret_alpha.go'})},
+    {kind:'tool_result',tool:'bash',chars:200,duration_s:1.2,exit_code:1,killed:true},
+    {kind:'transcript_revert',error:'simulated'},
+  ].map(JSON.stringify).join('\n')+'\n')
+  const rep = await run(['eval','sessions','--all','--home',fhHome,'--json'])
+  assert.equal(rep.cohorts.withFhCode.truncated40k,1)
+  assert.equal(rep.cohorts.withFhCode.nonZeroExits,1)
+  assert.equal(rep.cohorts.withFhCode.timeouts,1)
+  assert.equal(rep.cohorts.withFhCode.transcriptEdits,2)
+  assert.equal(rep.cohorts.withFhCode.transcriptReverts,1)
+  assert.equal(rep.cohorts.withFhCode.rereadPct,50)
+  assert.equal(rep.cohorts.withFhCode.fhSubcommands.auto,1)
+  assert.equal(rep.cohorts.withFhCode.fhSubcommands.evalOrStdin,1)
+  assert.doesNotMatch(JSON.stringify(rep),/secret_alpha/)
+})
+
+test('compact atomically shrinks old bulky tool outputs for Responses and Anthropic while keeping pairs intact', async t => {
+  const {home,run} = await setup(t)
+  const big = Array.from({length:120},(_,i)=>`row-${i}: ${'x'.repeat(45)}`).join('\n') + '\n[exit 0, 0.1s]'
+  const doc = {
+    meta: 'preserve-me',
+    items: [
+      {type:'function_call',id:'fc_1',call_id:'call_1',name:'bash',arguments:'{"command":"old"}'},
+      {type:'function_call_output',call_id:'call_1',output:big},
+      {type:'reasoning',id:'rs_1',encrypted_content:'ENC_KEEP',summary:[]},
+      {role:'assistant',content:[{type:'tool_use',id:'tu_1',name:'bash',input:{command:'anth'}}]},
+      {role:'user',content:[{type:'tool_result',tool_use_id:'tu_1',content:big}]},
+      {type:'function_call',id:'fc_2',call_id:'call_2',name:'bash',arguments:'{"command":"recent"}'},
+      {type:'function_call_output',call_id:'call_2',output:big},
+    ],
+  }
+  const tp = join(home,'transcript.json')
+  await writeFile(tp,JSON.stringify(doc),{mode:0o600})
+
+  const dry = await run(['compact','--dry-run','--keep-last','2','--min-chars','2000'])
+  assert.equal(dry.dryRun,true)
+  assert.equal(dry.compactedOutputs,2)
+  assert.ok(dry.savedBytes > 5000)
+  assert.equal(JSON.parse(await readFile(tp,'utf8')).items[1].output,big)
+
+  const live = await run(['compact','--keep-last','2','--min-chars','2000'])
+  assert.equal(live.dryRun,false)
+  assert.equal(live.compactedOutputs,2)
+  assert.equal((await stat(tp)).mode & 0o777,0o600)
+  const after = JSON.parse(await readFile(tp,'utf8'))
+  assert.equal(after.meta,'preserve-me')
+  assert.equal(after.items.length,doc.items.length)
+  assert.equal(after.items[1].call_id,'call_1')
+  assert.match(after.items[1].output,/\[compacted by fh-code:/)
+  assert.match(after.items[1].output,/\[exit 0, 0\.1s\]$/)
+  assert.equal(after.items[2].encrypted_content,'ENC_KEEP')
+  assert.equal(after.items[4].content[0].tool_use_id,'tu_1')
+  assert.match(after.items[4].content[0].content,/\[compacted by fh-code:/)
+  // Recent tail item untouched.
+  assert.equal(after.items[6].output,big)
+
+  // Idempotent second pass.
+  const again = await run(['compact','--keep-last','2','--min-chars','2000'])
+  assert.equal(again.compactedOutputs,0)
+  assert.equal(again.savedBytes,0)
+})

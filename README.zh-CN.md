@@ -36,9 +36,12 @@ node cli.js examples/triage.js examples/owners.json examples/jobs-a.json example
 |---|---|
 | 少量文件、明确关键词 | 普通 Bash / grep |
 | 想预估文件大小、选择方式 | `fh-code auto --plan -- file1 file2 file3`，只读元数据 |
-| 批量读取、字面或正则匹配、限定行号 | `fh-code auto -t -n -- file1:1-40,120-180 file2:10-80` 或 `fh-code auto -t -n --regex ERROR -C 2 -- src/`（`-t` 输出可读纯文本，目录仅在 `--match`/`--regex` 下展开并跳过二进制/大文件；若 `file:A-B` 文件本身存在则按字面读取） |
+| 先看结构再精读 / 读历史提交 | `fh-code auto -t -o -- src/` 提取声明与行号；`fh-code auto -t -n --rev HEAD~1 -- path/a.go:1-90` 直接读 Git 修订 |
+| 批量读取、字面或正则匹配、限定行号 | `fh-code auto -t -n -- file1:1-40,120-180 file2:10-80` 或 `fh-code auto -t -n --regex ERROR -C 2 -- src/`（`-t` 输出可读纯文本，目录仅在 `--match`/`--regex`/`--outline` 下展开并跳过二进制/大文件；若 `file:A-B` 文件本身存在则按字面读取） |
+| 沙盒禁 heredoc 时内联 JS | `fh-code -e 'return gather(args, p => fh.read(p))' a.js b.js`（同样支持 `--fold`） |
+| 安全压缩超长会话上下文 | `fh-code compact --dry-run` / `fh-code compact --keep-last 12`（原子更新 `transcript.json`，保留所有 `call_id`/`tool_use_id` 配对与推理块） |
 | 大小难预测、内容不敏感 | 在会话内 `fh-code auto --fold -- file1 file2 file3`，或设 `FH_CODE_AUTO_FOLD=1` 配合 `FH_CODE_MAX_BYTES`（512–65536）自动折叠（无 `--fold` 时若触发 `FH_CODE_AUTO_FOLD=1` 仍会写入快照） |
-| 统计真实会话 `fh-code` 效果 | `fh-code eval sessions [--limit 20] [--json]`（仅读元数据与命令计数，不读对话原文或 `auth.json`）；设 `FH_CODE_STATS=1` 可自动记录纯数字指标 |
+| 统计真实会话 `fh-code` 效果 | `fh-code eval sessions [--all|--limit 20] [--json]`（仅读元数据与命令/事件计数，不读对话原文或 `auth.json`）；设 `FH_CODE_STATS=1` 可自动记录纯数字指标 |
 | 只需要知道测试是否成功 | `fh-code check -- npm test`，成功只返回 OK |
 | MCP 有大量工具 | `fh-code discover SERVER 关键词` 看简介，`fh-code describe SERVER TOOL` 看完整定义 |
 | 需要跨调用查回未显示的数据 | `fh-code unfold ID` 分页，或脚本内 `await unfold(args[0])` |

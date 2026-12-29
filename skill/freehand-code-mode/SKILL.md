@@ -3,20 +3,16 @@ name: freehand-code-mode
 description: Batch independent reads, filter noisy results, and inspect project checkpoints with fh-code.
 ---
 
-Use Bash for simple commands or one literal search. For several independent reads or multi-range slices, prefer plain-text `-t -n` (compact and readable):
+Use Bash for simple commands or one literal search. For unfamiliar files, multi-range reads, or Git revisions, prefer plain-text `-t` output:
 
 ```sh
+fh-code auto -t -o -- src/
 fh-code auto -t -n -- path/a.go:1-90,200-260 path/b.go:40-120
+fh-code auto -t -n --rev HEAD~1 -- path/a.go:1-90
 fh-code auto -t -n --regex 'func .*(Foo|Bar)' -C 18 -- src/
 ```
 
-For custom transformations or MCP composition, filter inside each callback:
-
-```sh
-fh-code - README.md package.json <<'JS'
-return gather(args, async path => fh.head(await fh.read(path), 5))
-JS
-```
+For inline JS (avoids heredoc temp-file errors in restricted sandboxes) use `-e`: `fh-code -e 'return gather(args, async p => fh.head(await fh.read(p), 5))' README.md package.json`. When context grows large, run `fh-code compact --keep-last 12` instead of hand-editing `transcript.json` (preserves `call_id`/`tool_use_id` pairs and raw logs stay in `log/outputs/`).
 
 Read live files. Inspect ordered `values` and indexed `errors`; never treat failures as empty results. Use `run(file, argv)` or `call(server, tool, object)` inside trusted JS. No nested commands to bypass approvals. Use `fh-code check -- npm test` for exit status only. Keep dependent steps and writes sequential.
 
