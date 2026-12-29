@@ -34,8 +34,12 @@ test('failed command and timeout propagate', async () => {
   await assert.rejects(run(process.execPath,['-e','setInterval(()=>{},1000)'],{timeout:100}),/timed out/)
 })
 test('requires an explicit compact result', async () => {
+  const env = {...process.env}
+  delete env.FH_CODE_AUTO_FOLD
+  delete env.FH_CODE_MAX_BYTES
+  delete env.FH_CODE_STATS
   for (const input of ['','return "x".repeat(65537)']) {
-    await assert.rejects(run(process.execPath,['cli.js','-'],{input}),{code:1})
+    await assert.rejects(run(process.execPath,['cli.js','-'],{input,env}),{code:1})
   }
 })
 test('real Freehand CLI and temporary stdio MCP server', {skip: !process.env.TEST_FREEHAND}, t => {

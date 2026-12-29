@@ -60,7 +60,8 @@ export async function record(failed) {
   if (!session()) return
   let handle
   try {
-    handle = await log(constants.O_WRONLY|constants.O_APPEND)
+    const autoCreate = process.env.FH_CODE_STATS === '1'
+    handle = await log(constants.O_WRONLY | constants.O_APPEND | (autoCreate ? constants.O_CREAT : 0), autoCreate)
     if (handle.size >= limit) return
     const row = {...meter,at:Date.now(),calls:1,failed:Number(failed),ms:Math.round(performance.now()-start)}
     await handle.file.writeFile(JSON.stringify(row)+'\n')

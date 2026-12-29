@@ -48,7 +48,7 @@ export async function launch({wave,session,home,coordinator=new URL('./backgroun
         if (msg.ready) resolve()
         else reject(Error(msg.error))
       })
-      child.send({wave,session,base,dir,journal})
+      child.send({wave,session,base,dir,journal}, err => { if (err) reject(err) })
     })
     launched = true
     return {base,journal}

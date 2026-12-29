@@ -7,12 +7,19 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 const exec = promisify(execFile)
+function cleanEnv(extra = {}) {
+  const env = {...process.env}
+  delete env.FH_CODE_AUTO_FOLD
+  delete env.FH_CODE_MAX_BYTES
+  delete env.FH_CODE_STATS
+  return {...env, ...extra}
+}
 async function fixture(t) {
   const home = await mkdtemp(join(tmpdir(),'fh-fold-'))
   t.after(()=>rm(home,{recursive:true,force:true}))
   const dir = join(home,'.state','fh-code-folds')
   const cli = async (...args) => {
-    const {stdout} = await exec(process.execPath,['cli.js',...args],{env:{...process.env,FREEHAND_SESSION:home}})
+    const {stdout} = await exec(process.execPath,['cli.js',...args],{env:cleanEnv({FREEHAND_SESSION:home})})
     return JSON.parse(stdout)
   }
   const script = async source => {
@@ -31,7 +38,7 @@ test('fold is opt-in, passes through small results and validates arguments befor
   const bad = await script('throw Error("should not run")')
   for (const n of ['511','65537','512x']) await assert.rejects(cli('--fold',n,bad),/Expected --fold/)
   await assert.rejects(cli(await script(`return 'x'.repeat(70000)`)),/exceeds 64 KiB/)
-  await assert.rejects(exec(process.execPath,['cli.js','--fold','512',bad],{env:{FREEHAND_SESSION:''}}),/active Freehand session/)
+  await assert.rejects(exec(process.execPath,['cli.js','--fold','512',bad],{env:cleanEnv({FREEHAND_SESSION:''})}),/active Freehand session/)
 })
 
 test('one oversize gather item preserves siblings and indexed errors and can be queried locally', async t=>{
@@ -103,7 +110,7 @@ test('IDs are session scoped, reject path traversal and symlinks, and expire', a
 test('fold measures UTF-8 bytes, leaves exact fits alone, routes debug logs away from JSON',async t=>{
   const {home,cli,script} = await fixture(t)
   const path = await script(`console.log('diagnostic');return '文'.repeat(170)`)
-  const {stdout,stderr} = await exec(process.execPath,['cli.js','--fold','512',path],{env:{...process.env,FREEHAND_SESSION:home}})
+  const {stdout,stderr} = await exec(process.execPath,['cli.js','--fold','512',path],{env:cleanEnv({FREEHAND_SESSION:home})})
   assert.equal(Buffer.byteLength(stdout.trim()),512)
   assert.equal(JSON.parse(stdout),'文'.repeat(170))
   assert.equal(stderr.trim(),'diagnostic')
@@ -115,7 +122,7 @@ test('fold measures UTF-8 bytes, leaves exact fits alone, routes debug logs away
 
 test('FH_CODE_MAX_BYTES and FH_CODE_AUTO_FOLD auto-fold oversize output inside active session', async t=>{
   const {home,script} = await fixture(t)
-  const runEnv = extra => exec(process.execPath,['cli.js',bigPath],{env:{...process.env,...extra}})
+  const runEnv = extra => exec(process.execPath,['cli.js',bigPath],{env:cleanEnv(extra)})
   const bigPath = await script(`return gather(['ok','big'], x => x==='big' ? 'Z'.repeat(3500) : x)`)
 
   // Without FH_CODE_AUTO_FOLD, FH_CODE_MAX_BYTES rejects.
@@ -136,7 +143,7 @@ test('FH_CODE_MAX_BYTES and FH_CODE_AUTO_FOLD auto-fold oversize output inside a
   const smallPath = join(home,'small.js')
   await writeFile(smallPath,`return ['tiny']`)
   const {stdout:sOut} = await exec(process.execPath,['cli.js',smallPath],{
-    env:{...process.env,FREEHAND_SESSION:home,FH_CODE_MAX_BYTES:'2048',FH_CODE_AUTO_FOLD:'1'},
+    env:cleanEnv({FREEHAND_SESSION:home,FH_CODE_MAX_BYTES:'2048',FH_CODE_AUTO_FOLD:'1'}),
   })
   assert.deepEqual(JSON.parse(sOut),['tiny'])
 
@@ -147,7 +154,7 @@ test('FH_CODE_MAX_BYTES and FH_CODE_AUTO_FOLD auto-fold oversize output inside a
   assert.equal(folded.values[0],'ok')
   assert.equal(folded.values[1].$folded,true)
   const {stdout:uOut} = await exec(process.execPath,['cli.js','unfold',folded.folded.id],{
-    env:{...process.env,FREEHAND_SESSION:home},
+    env:cleanEnv({FREEHAND_SESSION:home}),
   })
   assert.ok(JSON.parse(uOut).text.includes('ZZZ'))
 })
@@ -157,7 +164,7 @@ test('console output routes to stderr even without --fold so stdout remains vali
   const path = await script(`console.log('debug line');return {ok:true}`)
   for (const extra of [{}, {FH_CODE_AUTO_FOLD:'1'}]) {
     const {stdout,stderr} = await exec(process.execPath,['cli.js',path],{
-      env:{...process.env,FREEHAND_SESSION:home,...extra},
+      env:cleanEnv({FREEHAND_SESSION:home,...extra}),
     })
     assert.deepEqual(JSON.parse(stdout),{ok:true})
     assert.equal(stderr.trim(),'debug line')

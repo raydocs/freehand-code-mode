@@ -162,9 +162,12 @@ test('detached coordinator pins the base while the lead advances HEAD', {skip:!p
 
 test('launch removes pending pointer when coordinator exits or reports error before ready', async t => {
   await fixture(t)
+  const prevHome = process.env.HOME
+  const dir=process.cwd()
+  process.env.HOME = dir
+  t.after(() => { process.env.HOME = prevHome })
   const {launch,pending}=await import('../batch.js')
   const {pathToFileURL}=await import('node:url')
-  const dir=process.cwd()
   const wave=[
     {name:'a',files:['a.js'],check:['true'],argv:['true']},
     {name:'b',files:['b.js'],check:['true'],argv:['true']},

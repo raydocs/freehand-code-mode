@@ -86,6 +86,7 @@ export function demo() {
 
 export async function evaluate(args) {
   if (args[0]==='plan') return console.log(JSON.stringify(plan(args.slice(1)),null,2))
+  if (args[0]==='sessions') return (await import('./sessions.js')).evalSessions(args.slice(1))
   if (args[0]==='score') {
     if (args.length!==2) throw Error('Usage: fh-code eval score TRIALS.json')
     const result = JSON.stringify(await score(args[1]))

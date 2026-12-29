@@ -12,7 +12,8 @@ const help = `Freehand Code Mode  ·  local tools, bounded results
   fh-code demo [--html FILE] [--json]      offline, no models or API keys
   fh-code eval plan skill|workers TASK...  create a matched study template
   fh-code eval score TRIALS.json           compare matched Freehand sessions
-  fh-code auto [--plan] [--fold] [-n|--numbered] [--match TEXT | --regex RE] [-C|--context N] [--lines A:B] -- FILE[:A-B]...
+  fh-code eval sessions [--home DIR] [--limit N] [--json]  real session telemetry
+  fh-code auto [--plan] [--fold] [-t|--text] [-n|--numbered] [--match TEXT | --regex RE] [-C|--context N] [--lines A:B] -- FILE[:A-B[,C-D]]...|DIR
   fh-code [--fold BYTES|auto] <file.js|-> [args...]
   fh-code unfold ID [OFFSET]               page through a saved result
   fh-code check -- COMMAND [ARGS...]       quiet success, first diagnostic and failure tail
@@ -28,7 +29,7 @@ const help = `Freehand Code Mode  ·  local tools, bounded results
 Trusted local JS with full shell permissions. Return a JSON value.
 Helpers: args, ${Object.keys(tools).join(', ')}
 fh.read, fh.json, fh.head, fh.tail, fh.lines, fh.numbered, fh.grep. Independent reads: gather(items, fn, {concurrency, timeout, signal}).
-Env: FH_CODE_MAX_BYTES (512–65536), FH_CODE_AUTO_FOLD=1.`
+Env: FH_CODE_MAX_BYTES (512–65536), FH_CODE_AUTO_FOLD=1, FH_CODE_STATS=1.`
 
 let measured = false
 try { await main() }
@@ -58,8 +59,8 @@ async function main() {
   }
   if (file==='unfold') return output(await page(args))
   if (file==='auto') {
-    const {result,bytes} = await tools.fh.auto(args,tools.gather)
-    return output(result,bytes)
+    const {result,bytes,plainText} = await tools.fh.auto(args,tools.gather)
+    return plainText ? outputText(result,bytes) : output(result,bytes)
   }
   let bytes = null, script = file
   if (file==='--fold') {
@@ -80,13 +81,10 @@ function maxOutputBytes() {
   return Number(raw)
 }
 
-async function output(value,bytes) {
-  const json = JSON.stringify(value)
-  if (json === undefined) throw new Error('Return a JSON value from your script')
-  meter.rawBytes = Buffer.byteLength(json)
+function resolveFoldBudget(rawBytes, explicitBytes) {
   const limit = maxOutputBytes()
-  let effBytes = bytes
-  if (!effBytes && meter.rawBytes > limit) {
+  let effBytes = explicitBytes
+  if (!effBytes && rawBytes > limit) {
     if (process.env.FH_CODE_AUTO_FOLD === '1' && process.env.FREEHAND_SESSION && isAbsolute(process.env.FREEHAND_SESSION)) {
       effBytes = limit
     } else {
@@ -97,6 +95,40 @@ async function output(value,bytes) {
       )
     }
   }
+  return effBytes
+}
+
+function truncateUtf8(str, maxBytes) {
+  if (maxBytes <= 0) return ''
+  const buf = Buffer.from(str, 'utf8')
+  if (buf.length <= maxBytes) return str
+  let end = maxBytes
+  while (end > 0 && (buf[end] & 0xc0) === 0x80) end--
+  return buf.subarray(0, end).toString('utf8')
+}
+
+async function outputText(text, bytes) {
+  meter.rawBytes = Buffer.byteLength(text)
+  const effBytes = resolveFoldBudget(meter.rawBytes, bytes)
+  let out = text
+  if (effBytes && meter.rawBytes > effBytes) {
+    const foldedJson = await fold(JSON.stringify(text), effBytes)
+    const parsed = JSON.parse(foldedJson)
+    const id = parsed.folded?.id
+    const footer = `\n...[folded ${meter.rawBytes} bytes -> id=${id}; run: fh-code unfold ${id}]`
+    const footerBytes = Buffer.byteLength(footer)
+    const headBudget = Math.max(0, effBytes - footerBytes)
+    out = headBudget > 0 ? truncateUtf8(text, headBudget) + footer : footer.trimStart()
+  }
+  meter.returnedBytes = Buffer.byteLength(out)
+  process.stdout.write(out + '\n')
+}
+
+async function output(value,bytes) {
+  const json = JSON.stringify(value)
+  if (json === undefined) throw new Error('Return a JSON value from your script')
+  meter.rawBytes = Buffer.byteLength(json)
+  const effBytes = resolveFoldBudget(meter.rawBytes, bytes)
   const text = effBytes ? await fold(json,effBytes) : json
   meter.returnedBytes = Buffer.byteLength(text)
   process.stdout.write(text+'\n')

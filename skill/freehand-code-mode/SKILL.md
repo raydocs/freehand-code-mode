@@ -3,7 +3,14 @@ name: freehand-code-mode
 description: Batch independent reads, filter noisy results, and inspect project checkpoints with fh-code.
 ---
 
-Use Bash for simple commands or one literal search. For several independent reads use `fh-code auto -n -- fileA:10-80 fileB:200-260` (or `--match TEXT` / `--regex RE -C 2`), or filter inside each callback:
+Use Bash for simple commands or one literal search. For several independent reads or multi-range slices, prefer plain-text `-t -n` (compact and readable):
+
+```sh
+fh-code auto -t -n -- path/a.go:1-90,200-260 path/b.go:40-120
+fh-code auto -t -n --regex 'func .*(Foo|Bar)' -C 18 -- src/
+```
+
+For custom transformations or MCP composition, filter inside each callback:
 
 ```sh
 fh-code - README.md package.json <<'JS'

@@ -198,3 +198,89 @@ test('triage example deduplicates across files and flags unresolved inputs',asyn
   assert.equal(partial.complete,false)
   assert.equal(partial.errors[2].code,'ENOENT')
 })
+
+test('auto preserves sliced blank lines, supports multi-range slices, directory regex, and plain-text -t mode', async t => {
+  const {cwd,env,run} = await setup(t)
+  const runRaw = async (argv, override={}) => {
+    const {stdout,stderr} = await exec(process.execPath,[cli,...argv],{cwd,env:{...env,...override},timeout:15000})
+    assert.equal(stderr,'')
+    return stdout
+  }
+  await writeFile(join(cwd,'blank.txt'),'before\n\nafter\n')
+  assert.deepEqual((await run(['auto','-n','--regex','^$','--','blank.txt:2-2'])).values,['2: '])
+  assert.deepEqual((await run(['auto','-n','--regex','^$','--lines','2:2','--','blank.txt'])).values,['2: '])
+
+  await writeFile(join(cwd,'multi.txt'),'l1\nl2\nl3\nl4\nl5\nl6\n')
+  const multiJson = await run(['auto','-n','--','multi.txt:1-2,5-6'])
+  assert.equal(multiJson.values[0],'1: l1\n2: l2\n...\n5: l5\n6: l6')
+  const multiText = await runRaw(['auto','-t','-n','--','multi.txt:1-2,5-6','missing.txt'])
+  assert.match(multiText,/^==> multi\.txt:1-2,5-6 <==\n1: l1\n2: l2\n\.\.\.\n5: l5\n6: l6\n\n==> \[ERROR\] missing\.txt:/)
+  await assert.rejects(runRaw(['auto','-t','--plan','--','multi.txt']),/cannot be combined/)
+
+  await mkdir(join(cwd,'src','node_modules'),{recursive:true})
+  await writeFile(join(cwd,'src','hit.js'),'a\nexport function target()\nb\n')
+  await writeFile(join(cwd,'src','miss.js'),'nothing here\n')
+  await writeFile(join(cwd,'src','bin.dat'),Buffer.from([0,1,2,3,65]))
+  await writeFile(join(cwd,'src','node_modules','skip.js'),'export function target()\n')
+  const dirSearch = await runRaw(['auto','-t','-n','--regex','function target','-C','1','--','src'])
+  assert.match(dirSearch,/==> src\/hit\.js <==\n1: a\n2: export function target\(\)\n3: b/)
+  assert.doesNotMatch(dirSearch,/miss\.js|bin\.dat|node_modules/)
+  const noMatch = await runRaw(['auto','-t','--match','NEVER_PRESENT_XYZ','--','src'])
+  assert.equal(noMatch.trim(),'(no matches)')
+  const dirNoMatch = await run(['auto','--','src'])
+  assert.ok(dirNoMatch.errors[0])
+
+  // Plain-text folding honors byte budget and saves an unfoldable snapshot.
+  await writeFile(join(cwd,'big.txt'),'line\n'.repeat(1200))
+  const foldedText = await runRaw(['auto','-t','--fold','--','big.txt'])
+  assert.ok(Buffer.byteLength(foldedText.trim()) <= 512)
+  const m = /id=(f_[0-9a-f]+)/.exec(foldedText)
+  assert.ok(m, 'expected fold ID in footer: '+foldedText)
+  const unfolded = await run(['unfold',m[1]])
+  assert.match(unfolded.text,/==> big\.txt <==/)
+
+  // Expanded directory cap > 128 files fails cleanly.
+  await mkdir(join(cwd,'many'))
+  for (let i=0; i<129; i++) await writeFile(join(cwd,'many',`f${i}.txt`),'hi\n')
+  await assert.rejects(runRaw(['auto','-t','--match','hi','--','many']),/exceeds 128 files/)
+})
+
+test('FH_CODE_STATS=1 auto-creates numeric metrics and eval sessions aggregates cohorts without leaking commands', async t => {
+  const {cwd,home,env,run} = await setup(t)
+  const metricsPath = join(home,'.state','fh-code-metrics.jsonl')
+  await assert.rejects(stat(metricsPath),{code:'ENOENT'})
+  await run(['-'],`return 1`,{FH_CODE_STATS:'1'})
+  assert.equal((await stat(metricsPath)).mode&0o777,0o600)
+
+  const fhHome = join(cwd,'fake-fh-home')
+  const s1 = join(fhHome,'sessions','s1')
+  const s2 = join(fhHome,'sessions','s2')
+  await mkdir(join(s1,'.state'),{recursive:true})
+  await mkdir(join(s1,'log'),{recursive:true})
+  await mkdir(join(s2,'.state'),{recursive:true})
+  await mkdir(join(s2,'log'),{recursive:true})
+  await put(join(s1,'config.json'),{model:'gpt-6.3-astra',context_window:200000})
+  await put(join(s1,'.state','meta.json'),{status:'done',model_calls:4,bash_calls:3,input_tokens:1000,cached_tokens:500,output_tokens:100,last_context_tokens:800,cost_usd:0.5,cost_known:true})
+  await writeFile(join(s1,'.state','fh-code-metrics.jsonl'),JSON.stringify({calls:2,readBytes:5000,rawBytes:4000,returnedBytes:1000,folds:1,restores:0,ms:50})+'\n')
+  await writeFile(join(s1,'log','journal.jsonl'),[
+    {kind:'tool_call',tool:'bash',args:JSON.stringify({command:'fh-code auto -t -n -- secret_file.go:1-10'})},
+    {kind:'tool_result',tool:'bash',chars:1000,duration_s:0.2},
+  ].map(JSON.stringify).join('\n')+'\n')
+
+  await put(join(s2,'config.json'),{model:'gpt-6.3-astra',context_window:200000})
+  await put(join(s2,'.state','meta.json'),{status:'done',model_calls:8,bash_calls:6,input_tokens:3000,cached_tokens:1000,output_tokens:200,last_context_tokens:2000,cost_usd:1.5,cost_known:true})
+  await writeFile(join(s2,'log','journal.jsonl'),[
+    {kind:'tool_call',tool:'bash',args:JSON.stringify({command:'nl -ba secret_other.go | sed -n 1,50p'})},
+    {kind:'tool_result',tool:'bash',chars:4000,duration_s:0.4},
+    {kind:'tool_call',tool:'bash',args:JSON.stringify({command:'rg -n secret_sym'})},
+    {kind:'tool_result',tool:'bash',chars:500,duration_s:0.1},
+  ].map(JSON.stringify).join('\n')+'\n')
+
+  const report = await run(['eval','sessions','--home',fhHome,'--limit','10','--json'],undefined,{env})
+  assert.equal(report.cohorts.withFhCode.sessions,1)
+  assert.equal(report.cohorts.bashOnly.sessions,1)
+  assert.equal(report.cohorts.withFhCode.totalFhSavedBytes,3000)
+  assert.equal(report.cohorts.bashOnly.commands.sliceRead,1)
+  assert.equal(report.cohorts.bashOnly.commands.rg,1)
+  assert.doesNotMatch(JSON.stringify(report),/secret_file|secret_other|secret_sym/)
+})
