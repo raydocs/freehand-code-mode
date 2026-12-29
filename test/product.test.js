@@ -309,8 +309,12 @@ test('auto -o extracts declarations, --rev reads git commits safely, and eval se
   await writeFile(join(cwd,'code','app.py'),'class App:\n  def start(self):\n    pass\n\nasync def main():\n  pass\n')
   await writeFile(join(cwd,'code','mod.js'),'export function greet(x) { return x }\nconst helper = () => 1\n')
   await writeFile(join(cwd,'code','lib.rs'),'pub struct Cfg {}\npub async fn run() {}\n')
+  await writeFile(join(cwd,'code','types.ts'),'export interface Props extends BaseProps {\n  id: string\n}\n')
   await writeFile(join(cwd,'code','empty.txt'),'just plain prose\n')
-  await git('add','code')
+  await writeFile(join(cwd,'foo.js'),'root foo\n')
+  await writeFile(join(cwd,'code','foo.js'),'sub foo\n')
+  await symlink('foo.js',join(cwd,'code','foo-link.js'))
+  await git('add','code','foo.js')
   await git('-c','user.name=Test','-c','user.email=test@example.invalid','commit','-qm','v1')
   const v1 = (await git('rev-parse','HEAD')).stdout.trim()
 
@@ -323,11 +327,22 @@ test('auto -o extracts declarations, --rev reads git commits safely, and eval se
   assert.match(outlined,/==> code\/app\.py <==\n1: class App:\n2:   def start\(self\):/)
   assert.match(outlined,/==> code\/mod\.js <==\n1: export function greet\(x\)/)
   assert.match(outlined,/==> code\/lib\.rs <==\n1: pub struct Cfg \{\}\n2: pub async fn run\(\) \{\}/)
+  assert.match(outlined,/==> code\/types\.ts <==\n1: export interface Props extends BaseProps \{/)
   assert.doesNotMatch(outlined,/empty\.txt/)
   await assert.rejects(runRaw(['auto','-o','--match','func','--','code/svc.go']),/cannot be combined/)
 
   const revSlice = await runRaw(['auto','-t','-n','--rev',v1,'--','code/svc.go:3-5'])
   assert.match(revSlice,/==> .*:code\/svc\.go:3-5 <==\n3: type Server struct\{\}\n4: \n5: func Run\(\) error \{ return nil \}/)
+  // Subdirectory relative and absolute path resolution + skipping tracked symlink.
+  const subEnv = {...env, GIT_CEILING_DIRECTORIES: tmpdir()}
+  const subRead = (await exec(process.execPath,[cli,'auto','-t','--rev',v1,'--','./foo.js'],{cwd:join(cwd,'code'),env:subEnv})).stdout
+  assert.match(subRead,/sub foo/)
+  assert.doesNotMatch(subRead,/root foo/)
+  const revDirMatch = await runRaw(['auto','-t','--rev',v1,'--match','foo','--','code'])
+  assert.match(revDirMatch,/code\/foo\.js/)
+  assert.doesNotMatch(revDirMatch,/foo-link\.js/)
+  const revDirNoFlag = await run(['auto','--rev',v1,'--','code'])
+  assert.ok(revDirNoFlag.errors[0])
   const revOutline = await runRaw(['auto','-t','-o','--rev',v1,'--','code'])
   assert.match(revOutline,/5: func Run\(\) error/)
   const revRegex = await runRaw(['auto','-t','-n','--rev',v1,'--regex','func Run','--','code'])
@@ -405,4 +420,13 @@ test('compact atomically shrinks old bulky tool outputs for Responses and Anthro
   const again = await run(['compact','--keep-last','2','--min-chars','2000'])
   assert.equal(again.compactedOutputs,0)
   assert.equal(again.savedBytes,0)
+
+  // Emoji placed right across the 600-unit head/tail cut must never produce lone surrogates.
+  const emojiOut = 'a'.repeat(599) + '😀' + 'b'.repeat(2500) + '😀' + 'c'.repeat(599)
+  const doc2 = {items:[{type:'function_call_output',call_id:'call_e',output:emojiOut}]}
+  await writeFile(tp,JSON.stringify(doc2),{mode:0o600})
+  const eRes = await run(['compact','--keep-last','0','--min-chars','1000'])
+  assert.equal(eRes.compactedOutputs,1)
+  const eText = JSON.parse(await readFile(tp,'utf8')).items[0].output
+  assert.equal(Buffer.from(eText,'utf8').toString('utf8'),eText)
 })

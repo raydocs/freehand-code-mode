@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { constants } from 'node:fs'
 import { lstat, open, rename, unlink, writeFile } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
@@ -5,6 +6,7 @@ import { parseArgs } from 'node:util'
 
 const maxTranscriptBytes = 64 * 1024 * 1024
 const marker = '[compacted by fh-code:'
+const sha256 = buf => createHash('sha256').update(buf).digest('hex')
 
 function parseIntOpt(raw, name, min, max) {
   if (!/^\d+$/.test(raw)) throw Error(`Invalid --${name} (expected ${min} to ${max})`)
@@ -15,12 +17,21 @@ function parseIntOpt(raw, name, min, max) {
 
 function takeHead(lines, maxChars) {
   const out = lines.slice(0, 6).join('\n')
-  return out.length > maxChars ? out.slice(0, maxChars) : out
+  if (out.length <= maxChars) return out
+  let end = maxChars
+  if (end > 0 && out.charCodeAt(end - 1) >= 0xd800 && out.charCodeAt(end - 1) <= 0xdbff) end--
+  return out.slice(0, end)
 }
 
 function takeTail(lines, maxChars) {
   const out = lines.slice(-6).join('\n')
-  return out.length > maxChars ? out.slice(-maxChars) : out
+  if (out.length <= maxChars) return out
+  let start = out.length - maxChars
+  if (start < out.length && out.charCodeAt(start) >= 0xdc00 && out.charCodeAt(start) <= 0xdfff &&
+      start > 0 && out.charCodeAt(start - 1) >= 0xd800 && out.charCodeAt(start - 1) <= 0xdbff) {
+    start++
+  }
+  return out.slice(start)
 }
 
 function shrink(str, minChars) {
@@ -31,6 +42,22 @@ function shrink(str, minChars) {
   const omitted = str.length - head.length - tail.length
   if (omitted <= 200) return null
   return `${head}\n...${marker} ${omitted} chars omitted; raw logs remain in $FREEHAND_SESSION/log/outputs/]...\n${tail}`
+}
+
+async function readTranscript(path) {
+  let handle
+  try {
+    handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+    const info = await handle.stat()
+    if (!info.isFile() || info.uid !== process.getuid() || info.nlink !== 1)
+      throw Error('Invalid transcript.json')
+    if (info.size > maxTranscriptBytes)
+      throw Error('transcript.json exceeds 64 MiB safety limit')
+    const rawBuf = await handle.readFile()
+    return {info, rawBuf, hash: sha256(rawBuf)}
+  } finally {
+    await handle?.close().catch(() => {})
+  }
 }
 
 // Safely compact only bulky tool-output bodies in $FREEHAND_SESSION/transcript.json.
@@ -52,18 +79,7 @@ export async function compact(args = []) {
     throw Error('Invalid FREEHAND_SESSION directory')
 
   const path = join(home, 'transcript.json')
-  let handle, rawBuf
-  try {
-    handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
-    const info = await handle.stat()
-    if (!info.isFile() || info.uid !== process.getuid() || info.nlink !== 1)
-      throw Error('Invalid transcript.json')
-    if (info.size > maxTranscriptBytes)
-      throw Error('transcript.json exceeds 64 MiB safety limit')
-    rawBuf = await handle.readFile()
-  } finally {
-    await handle?.close().catch(() => {})
-  }
+  const {info: origInfo, rawBuf, hash: origHash} = await readTranscript(path)
 
   const doc = JSON.parse(rawBuf.toString('utf8'))
   const isWrapped = Boolean(doc && typeof doc === 'object' && !Array.isArray(doc) && Array.isArray(doc.items))
@@ -102,6 +118,10 @@ export async function compact(args = []) {
     const tmp = join(home, `.transcript.fh-compact-${process.pid}-${Date.now()}.tmp`)
     try {
       await writeFile(tmp, nextJson, {flag: 'wx', mode: 0o600})
+      const current = await readTranscript(path)
+      if (current.info.ino !== origInfo.ino || current.info.size !== origInfo.size || current.hash !== origHash) {
+        throw Error('transcript.json changed during compaction; retry when idle')
+      }
       await rename(tmp, path)
     } catch (err) {
       await unlink(tmp).catch(() => {})
