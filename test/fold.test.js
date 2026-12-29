@@ -151,3 +151,15 @@ test('FH_CODE_MAX_BYTES and FH_CODE_AUTO_FOLD auto-fold oversize output inside a
   })
   assert.ok(JSON.parse(uOut).text.includes('ZZZ'))
 })
+
+test('console output routes to stderr even without --fold so stdout remains valid JSON', async t => {
+  const {home,script} = await fixture(t)
+  const path = await script(`console.log('debug line');return {ok:true}`)
+  for (const extra of [{}, {FH_CODE_AUTO_FOLD:'1'}]) {
+    const {stdout,stderr} = await exec(process.execPath,['cli.js',path],{
+      env:{...process.env,FREEHAND_SESSION:home,...extra},
+    })
+    assert.deepEqual(JSON.parse(stdout),{ok:true})
+    assert.equal(stderr.trim(),'debug line')
+  }
+})

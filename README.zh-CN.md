@@ -36,8 +36,8 @@ node cli.js examples/triage.js examples/owners.json examples/jobs-a.json example
 |---|---|
 | 少量文件、明确关键词 | 普通 Bash / grep |
 | 想预估文件大小、选择方式 | `fh-code auto --plan -- file1 file2 file3`，只读元数据 |
-| 批量读取、字面匹配、限定行号 | `fh-code auto --match ERROR --lines 1:100 -- file1 file2 file3` |
-| 大小难预测、内容不敏感 | 在会话内 `fh-code auto --fold -- file1 file2 file3` |
+| 批量读取、字面或正则匹配、限定行号 | `fh-code auto -n -- file1:1-40 file2:10-80` 或 `fh-code auto --regex ERROR -C 2 -- file1 file2 file3`（支持 `--match`、`--lines 1:100`；若 `file:A-B` 文件本身存在则按字面读取） |
+| 大小难预测、内容不敏感 | 在会话内 `fh-code auto --fold -- file1 file2 file3`，或设 `FH_CODE_AUTO_FOLD=1` 配合 `FH_CODE_MAX_BYTES`（512–65536）自动折叠 |
 | 只需要知道测试是否成功 | `fh-code check -- npm test`，成功只返回 OK |
 | MCP 有大量工具 | `fh-code discover SERVER 关键词` 看简介，`fh-code describe SERVER TOOL` 看完整定义 |
 | 需要跨调用查回未显示的数据 | `fh-code unfold ID` 分页，或脚本内 `await unfold(args[0])` |

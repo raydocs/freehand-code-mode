@@ -28,6 +28,7 @@ export function grep(s,match,{regex=false,context=0,numbered:isNum=false,startLi
   if (!Number.isSafeInteger(startLine) || startLine<1)
     throw Error('Expected a positive start line')
   const re = regex ? new RegExp(match) : null
+  if (s==='') return ''
   if (!regex && context===0 && !isNum)
     return s.split(/\r?\n/).filter(line=>line.includes(match)).join('\n')
   const all = s.replace(/\r?\n$/,'').split(/\r?\n/)

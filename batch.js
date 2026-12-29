@@ -25,7 +25,7 @@ export async function pending(home) {
   catch (e) { if (e.code !== 'ENOENT') throw e }
 }
 
-export async function launch({wave,session,home}) {
+export async function launch({wave,session,home,coordinator=new URL('./background.js',import.meta.url)}) {
   const {prepare} = await import('./delivery.js')
   prepare(wave)
   const base = await git('rev-parse','HEAD')
@@ -36,23 +36,28 @@ export async function launch({wave,session,home}) {
   const dir = await mkdtemp(join(root,'wave-'))
   const journal = join(dir,'jobs.jsonl')
   await writeFile(pointer(home),dir,{flag:'wx',mode:0o600})
-  const child = fork(new URL('./background.js',import.meta.url),[],{
-    detached:true,stdio:['ignore','ignore','ignore','ipc'],execArgv:[]
-  })
+  let child, launched = false
   try {
+    child = fork(coordinator,[],{
+      detached:true,stdio:['ignore','ignore','ignore','ipc'],execArgv:[]
+    })
     await new Promise((resolve,reject)=>{
       child.once('error',reject)
       child.once('exit',()=>reject(Error('Coordinator exited before confirming launch. Inspect '+journal)))
       child.once('message', msg => {
         if (msg.ready) resolve()
-        else unlink(pointer(home)).then(()=>reject(Error(msg.error)),reject)
+        else reject(Error(msg.error))
       })
       child.send({wave,session,base,dir,journal})
     })
+    launched = true
     return {base,journal}
   } finally {
-    child.unref()
-    if (child.connected) child.disconnect()
+    if (!launched) await unlink(pointer(home)).catch(()=>{})
+    if (child) {
+      child.unref()
+      if (child.connected) child.disconnect()
+    }
   }
 }
 

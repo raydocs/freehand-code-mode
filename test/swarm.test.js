@@ -159,3 +159,29 @@ test('detached coordinator pins the base while the lead advances HEAD', {skip:!p
     for(const row of await recover(journal)) await cleanup(row)
   } finally { await run('rex',['kill',session]) }
 })
+
+test('launch removes pending pointer when coordinator exits or reports error before ready', async t => {
+  await fixture(t)
+  const {launch,pending}=await import('../batch.js')
+  const {pathToFileURL}=await import('node:url')
+  const dir=process.cwd()
+  const wave=[
+    {name:'a',files:['a.js'],check:['true'],argv:['true']},
+    {name:'b',files:['b.js'],check:['true'],argv:['true']},
+  ]
+  const exitCoord=join(dir,'exit-coord.js')
+  await writeFile(exitCoord,'process.exit(1)\n')
+  await assert.rejects(
+    launch({wave,session:'fake',home:dir,coordinator:pathToFileURL(exitCoord)}),
+    /exited before confirming/
+  )
+  assert.equal(await pending(dir),undefined)
+
+  const errCoord=join(dir,'err-coord.js')
+  await writeFile(errCoord,`process.once('message',()=>process.send({error:'boom'}))\n`)
+  await assert.rejects(
+    launch({wave,session:'fake',home:dir,coordinator:pathToFileURL(errCoord)}),
+    /boom/
+  )
+  assert.equal(await pending(dir),undefined)
+})

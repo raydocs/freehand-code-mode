@@ -208,3 +208,17 @@ test('gather validates numeric and object options and fh.read honors aborted sig
   assert.equal(await fh.read(file, {signal: new AbortController().signal}), 'hello')
   await assert.rejects(run(process.execPath, ['-e','console.log(1)'], {signal: ctrl.signal}), {code: 'ABORT_ERR'})
 })
+
+test('fh-code check rejects missing -- or command instead of falling through', async () => {
+  for (const argv of [['check'], ['check', '--'], ['check', 'npm', 'test']]) {
+    await assert.rejects(run(process.execPath, ['cli.js', ...argv]), /Usage: fh-code check -- COMMAND/)
+  }
+})
+
+test('fh.grep returns empty string on empty input and still validates regex', () => {
+  assert.equal(fh.grep('', 'a'), '')
+  assert.equal(fh.grep('', '^$', {regex: true}), '')
+  assert.equal(fh.grep('', '^$', {regex: true, numbered: true}), '')
+  assert.equal(fh.grep('\n', '^$', {regex: true, numbered: true}), '1: ')
+  assert.throws(() => fh.grep('', '[bad', {regex: true}), SyntaxError)
+})

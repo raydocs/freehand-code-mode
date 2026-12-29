@@ -52,7 +52,10 @@ async function main() {
   if (file==='checkpoint') return output(await (await import('./project.js')).checkpoint(args))
   measured = true
   if (file==='lessons') return output(await (await import('./project.js')).lessons(args.join(' ')))
-  if (file==='check' && args[0]==='--') return (await import('./check.js')).check(args.slice(1))
+  if (file==='check') {
+    if (args[0]!=='--' || !args[1]) throw new Error('Usage: fh-code check -- COMMAND [ARGS...]')
+    return (await import('./check.js')).check(args.slice(1))
+  }
   if (file==='unfold') return output(await page(args))
   if (file==='auto') {
     const {result,bytes} = await tools.fh.auto(args,tools.gather)
@@ -64,8 +67,8 @@ async function main() {
     bytes = foldBudget(size==='auto' ? String((await budget()).bytes) : size)
     script = args.shift()
     if (!script) throw Error('Expected a script or search after --fold BYTES')
-    globalThis.console = new Console(process.stderr)
   }
+  globalThis.console = new Console(process.stderr)
   return output(await executeProgram(script),bytes)
 }
 
