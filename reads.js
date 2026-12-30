@@ -21,7 +21,7 @@ const outlinePatterns = {
 outlinePatterns['.mjs'] = outlinePatterns['.js']
 outlinePatterns['.cjs'] = outlinePatterns['.js']
 outlinePatterns['.jsx'] = outlinePatterns['.js']
-outlinePatterns['.ts'] = /^(?:export\s+(?:default\s+)?)?(?:declare\s+)?(?:async\s+)?(?:abstract\s+)?(?:function\*?\s+[A-Za-z_$]|class\s+[A-Za-z_$]|interface\s+[A-Za-z_$]|type\s+[A-Za-z_$]|enum\s+[A-Za-z_$]|namespace\s+[A-Za-z_$]|module\s+[A-Za-z_$]|(?:const|let|var)\s+[A-Za-z_$][A-Za-z0-9_$]*\s*(?:=|:))/
+outlinePatterns['.ts'] = /^(?:export\s+(?:default\s+)?)?(?:declare\s+)?(?:async\s+)?(?:abstract\s+)?(?:function\*?\s+[A-Za-z_$]|class\s+[A-Za-z_$]|interface\s+[A-Za-z_$]|type\s+[A-Za-z_$]|enum\s+[A-Za-z_$]|namespace\s+[A-Za-z_$]|module\s+(?:[A-Za-z_$]|['"][^'"]+['"])|(?:const|let|var)\s+[A-Za-z_$][A-Za-z0-9_$]*\s*(?:=|:))/
 outlinePatterns['.tsx'] = outlinePatterns['.ts']
 const fallbackOutline = /^(?:export\s+(?:default\s+)?)?(?:async\s+)?(?:func|def|class|function|struct|enum|interface|trait|impl)\s+[A-Za-z_$]/
 
@@ -150,6 +150,8 @@ async function readText(path,opts={},batch) {
   } finally { await file.close() }
 }
 
+const noLazyGitEnv = () => ({...process.env, GIT_NO_LAZY_FETCH: '1'})
+
 async function gitObjectInfo(revSha, gitPath, repoRoot, signal) {
   if (gitPath === '') return {mode: '040000', type: 'tree', oid: revSha, size: 0}
   let stdout
@@ -157,7 +159,7 @@ async function gitObjectInfo(revSha, gitPath, repoRoot, signal) {
     const res = await execFileAsync(
       'git',
       ['--no-optional-locks', '--literal-pathspecs', 'ls-tree', '--full-tree', '-l', '-z', revSha, '--', gitPath],
-      {cwd: repoRoot, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024, signal},
+      {cwd: repoRoot, env: noLazyGitEnv(), encoding: 'utf8', maxBuffer: 8 * 1024 * 1024, signal},
     )
     stdout = res.stdout
   } catch (err) {
@@ -177,8 +179,9 @@ async function gitObjectInfo(revSha, gitPath, repoRoot, signal) {
       if (rawType !== 'blob' || (mode !== '100644' && mode !== '100755')) {
         return {mode, type: 'nonregular', oid, size: 0}
       }
+      if (!/^\d+$/.test(sizeStr)) return {mode, type: 'unavailable', oid, size: 0}
       const size = Number(sizeStr)
-      if (!Number.isSafeInteger(size) || size < 0) return null
+      if (!Number.isSafeInteger(size) || size < 0) return {mode, type: 'unavailable', oid, size: 0}
       return {mode, type: 'blob', oid, size}
     }
     if (entryPath.startsWith(gitPath + '/')) sawChild = true
@@ -190,6 +193,7 @@ async function readRevText(gitPath, revSha, revDisplay, repoRoot, opts={}, batch
   opts.signal?.throwIfAborted()
   const info = await gitObjectInfo(revSha, gitPath, repoRoot, opts.signal)
   if (!info) throw Error(`Cannot read ${revDisplay}:${gitPath}`)
+  if (info.type === 'unavailable') throw Error(`Cannot read ${revDisplay}:${gitPath}: blob not present locally (partial clone)`)
   if (info.type !== 'blob' || info.size > maxFile) throw Error('Expected a regular file up to 8 MiB')
   if (batch) {
     if (batch.remaining < info.size) throw Error('Batch exceeds 32 MiB. Narrow the file list.')
@@ -233,7 +237,7 @@ function normalizeGitPath(rawPath, repoRoot) {
 
 async function revExists(rev, gitPath, repoRoot) {
   const info = await gitObjectInfo(rev, gitPath, repoRoot)
-  return Boolean(info && info.type === 'blob')
+  return Boolean(info && (info.type === 'blob' || info.type === 'unavailable'))
 }
 
 async function parseTarget(raw, revSha, repoRoot) {
@@ -304,17 +308,21 @@ async function expandRevTargets(targets, revSha, revDisplay, repoRoot, allowDirs
     if (!t.explicitRange) {
       const info = await gitObjectInfo(revSha, t.gitPath, repoRoot)
       if (info?.type === 'tree') {
-        const lsArgs = ['--no-optional-locks', '--literal-pathspecs', 'ls-tree', '--full-tree', '-r', '-z', revSha]
+        const lsArgs = ['--no-optional-locks', '--literal-pathspecs', 'ls-tree', '--full-tree', '-r', '-l', '-z', revSha]
         if (t.gitPath) lsArgs.push('--', t.gitPath)
-        const {stdout} = await execFileAsync('git', lsArgs, {cwd: repoRoot, encoding:'utf8', maxBuffer:8*1024*1024})
+        const {stdout} = await execFileAsync('git', lsArgs, {cwd: repoRoot, env: noLazyGitEnv(), encoding:'utf8', maxBuffer:8*1024*1024})
         const files = []
         for (const entry of stdout.split('\0')) {
           if (!entry) continue
           const tab = entry.indexOf('\t')
           if (tab < 0) continue
-          const [mode, type] = entry.slice(0, tab).split(' ')
+          const [mode, type, , sizeStr] = entry.slice(0, tab).trim().split(/\s+/)
           const filePath = entry.slice(tab + 1)
           if (type !== 'blob' || (mode !== '100644' && mode !== '100755')) continue
+          if (/^\d+$/.test(sizeStr)) {
+            const size = Number(sizeStr)
+            if (!Number.isSafeInteger(size) || size > maxFile) continue
+          }
           if (filePath.split('/').some(seg => skipDirs.has(seg))) continue
           files.push(filePath)
         }
@@ -417,6 +425,7 @@ export async function auto(args,gather) {
       if (revSha) {
         const info = await gitObjectInfo(revSha, t.gitPath, repoRoot)
         if (!info) throw Error(`Cannot read ${revDisplay}:${t.gitPath}`)
+        if (info.type === 'unavailable') throw Error(`Cannot read ${revDisplay}:${t.gitPath}: blob not present locally (partial clone)`)
         if (info.type !== 'blob' || info.size > maxFile) throw Error('Expected a regular file up to 8 MiB')
         return info.size
       }

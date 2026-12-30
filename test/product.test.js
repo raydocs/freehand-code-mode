@@ -539,3 +539,70 @@ process.exitCode = child.status ?? 1
   assert.equal(git('rev-parse', 'read-target'), newSha)
   assert.deepEqual(pinned, {values:['const initial = 1;\n'], errors:{}})
 })
+
+test('v0.13.1 hardening: partial-clone no-lazy-fetch, recursive --rev >8 MiB skip & 128-cap parity, quoted TS declare module', async t => {
+  const {fh} = await import('../tools.js')
+  assert.equal(
+    fh.outline("declare module '*.svg' {\n  const url: string;\n  export default url;\n}", 'assets.d.ts'),
+    "1: declare module '*.svg' {",
+  )
+  assert.equal(
+    fh.outline('declare module "custom-pkg" {\n  export const v: number;\n}', 'types.d.ts'),
+    '1: declare module "custom-pkg" {',
+  )
+
+  const {execFileSync, spawnSync} = await import('node:child_process')
+  const {writeFileSync: writeSync} = await import('node:fs')
+  const {cwd} = await setup(t)
+  const cliPath = join(import.meta.dirname, '..', 'cli.js')
+  const gitBin = execFileSync('sh', ['-c', 'command -v git'], {encoding:'utf8'}).trim()
+  const gitEnv = {HOME:cwd, PATH:process.env.PATH, GIT_CONFIG_NOSYSTEM:'1', GIT_TERMINAL_PROMPT:'0'}
+  const git = (dir, ...a) => execFileSync(gitBin, a, {cwd:dir, env:gitEnv, encoding:'utf8'}).trim()
+  const runAuto = (dir, args) => {
+    const r = spawnSync(process.execPath, [cliPath, 'auto', ...args], {cwd:dir, env:gitEnv, encoding:'utf8', timeout:15000})
+    assert.ifError(r.error)
+    assert.equal(r.status, 0, r.stderr)
+    return JSON.parse(r.stdout)
+  }
+
+  // 128 eligible files + one >8 MiB bundle: recursive --rev skips bundle before counting toward cap.
+  const srcDir = join(cwd, 'src')
+  await mkdir(srcDir)
+  for (let i = 0; i < 128; i++) writeSync(join(srcDir, `${i}.js`), `const x${i} = 1;\n`)
+  writeSync(join(srcDir, 'bundle.js'), Buffer.alloc(8 * 1024 * 1024 + 1, 0x61))
+  git(cwd, 'init', '-q')
+  git(cwd, 'add', '.')
+  git(cwd, '-c', 'user.name=Test', '-c', 'user.email=t@example.invalid', 'commit', '-qm', 'cap-fixture')
+
+  const live = runAuto(cwd, ['-o', '--', 'src'])
+  const hist = runAuto(cwd, ['-o', '--rev', 'HEAD', '--', 'src'])
+  assert.equal(live.values.length, 128)
+  assert.deepEqual(live.errors, {})
+  assert.deepEqual(hist, live)
+
+  const explicitBig = runAuto(cwd, ['-o', '--rev', 'HEAD', '--', 'src/bundle.js'])
+  assert.match(explicitBig.errors[0].message, /8 MiB/)
+
+  // Blobless partial clone: --plan and --rev must fail per-target without lazy-fetching missing 9 MiB blob.
+  const originDir = join(cwd, 'origin-partial')
+  const cloneDir = join(cwd, 'clone-partial')
+  await mkdir(originDir)
+  git(originDir, 'init', '-q')
+  writeSync(join(originDir, 'large.dat'), Buffer.alloc(9 * 1024 * 1024, 0x41))
+  git(originDir, 'add', '.')
+  git(originDir, '-c', 'user.name=Test', '-c', 'user.email=t@example.invalid', 'commit', '-qm', 'large')
+  git(originDir, 'config', 'uploadpack.allowFilter', 'true')
+  execFileSync(gitBin, ['clone', '-q', '--no-checkout', '--filter=blob:none', `file://${originDir}`, cloneDir], {env:gitEnv})
+
+  const oid = git(originDir, 'rev-parse', 'HEAD:large.dat')
+  const isMissing = () => git(cloneDir, 'rev-list', '--objects', '--missing=print', 'HEAD').includes(`?${oid}`)
+  assert.ok(isMissing(), 'fixture clone must start without large blob')
+
+  const plan = runAuto(cloneDir, ['--rev', 'HEAD', '--plan', '--', 'large.dat'])
+  assert.ok(plan.errors[0], 'partial-clone --plan must report error')
+  assert.ok(isMissing(), 'partial-clone --plan must not lazy-fetch missing blob')
+
+  const body = runAuto(cloneDir, ['--rev', 'HEAD', '--', 'large.dat'])
+  assert.ok(body.errors[0], 'partial-clone read must report error')
+  assert.ok(isMissing(), 'partial-clone read must not lazy-fetch missing blob')
+})
