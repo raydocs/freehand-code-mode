@@ -22,6 +22,6 @@ Run `TEST_REX=1 npm test` only when changing Rex/swarm orchestration (`batch.js`
 
 ## Review policy
 - High-risk paths: `cli.js`, `fold.js`, `batch.js`, `delivery.js`, `persist.js`, `nexus.js` (stdout, session, process, and delivery boundaries). Major orchestration/security diffs get independent `freehand-review` (`gpt-6.3-astra`, `high` or `xhigh` with `--new`).
-- Routine bugfix/docs diffs: `freehand-review` (`gpt-6.2-sol`, `high`).
+- Routine bugfix/docs diffs: `freehand-review` (`gpt-6.3-astra`, `high`). High-risk or final sign-off diffs use `gpt-6.3-astra` at `xhigh` with `--new`.
 - Max 2 review rounds per diff; open P2/P3 findings after round 2 are documented as residual risk.
 - Never loosen: zero deps, JSON stdout purity, session scoping, symlink checks, or existing tests.

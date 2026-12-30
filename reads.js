@@ -21,7 +21,7 @@ const outlinePatterns = {
 outlinePatterns['.mjs'] = outlinePatterns['.js']
 outlinePatterns['.cjs'] = outlinePatterns['.js']
 outlinePatterns['.jsx'] = outlinePatterns['.js']
-outlinePatterns['.ts'] = /^(?:export\s+(?:default\s+)?(?:declare\s+)?)?(?:async\s+)?(?:function\*?\s+[A-Za-z_$]|class\s+[A-Za-z_$]|interface\s+[A-Za-z_$]|type\s+[A-Za-z_$]|enum\s+[A-Za-z_$]|(?:const|let|var)\s+[A-Za-z_$][A-Za-z0-9_$]*\s*(?:=|:))/
+outlinePatterns['.ts'] = /^(?:export\s+(?:default\s+)?)?(?:declare\s+)?(?:async\s+)?(?:abstract\s+)?(?:function\*?\s+[A-Za-z_$]|class\s+[A-Za-z_$]|interface\s+[A-Za-z_$]|type\s+[A-Za-z_$]|enum\s+[A-Za-z_$]|namespace\s+[A-Za-z_$]|module\s+[A-Za-z_$]|(?:const|let|var)\s+[A-Za-z_$][A-Za-z0-9_$]*\s*(?:=|:))/
 outlinePatterns['.tsx'] = outlinePatterns['.ts']
 const fallbackOutline = /^(?:export\s+(?:default\s+)?)?(?:async\s+)?(?:func|def|class|function|struct|enum|interface|trait|impl)\s+[A-Za-z_$]/
 
@@ -150,45 +150,54 @@ async function readText(path,opts={},batch) {
   } finally { await file.close() }
 }
 
-async function gitObjectInfo(rev, gitPath, repoRoot, signal) {
+async function gitObjectInfo(revSha, gitPath, repoRoot, signal) {
+  if (gitPath === '') return {mode: '040000', type: 'tree', oid: revSha, size: 0}
   let stdout
   try {
-    stdout = await new Promise((resolve, reject) => {
-      const child = execFile('git', ['--no-optional-locks', 'cat-file', '--batch-check=%(objecttype) %(objectsize)'], {
-        cwd: repoRoot,
-        encoding: 'utf8',
-        signal,
-      }, (err, out) => {
-        if (err) reject(err)
-        else resolve(out.trim())
-      })
-      child.stdin.on('error', () => {})
-      child.stdin.end(`${rev}:${gitPath}\n`)
-    })
+    const res = await execFileAsync(
+      'git',
+      ['--no-optional-locks', '--literal-pathspecs', 'ls-tree', '--full-tree', '-l', '-z', revSha, '--', gitPath],
+      {cwd: repoRoot, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024, signal},
+    )
+    stdout = res.stdout
   } catch (err) {
     if (signal?.aborted) throw err
     return null
   }
-  const parts = stdout.split(/\s+/)
-  if (parts.length !== 2 || parts[1] === 'missing') return null
-  const size = Number(parts[1])
-  if (!Number.isSafeInteger(size) || size < 0) return null
-  return {type: parts[0], size}
+  if (!stdout) return null
+  let sawChild = false
+  for (const entry of stdout.split('\0')) {
+    if (!entry) continue
+    const tab = entry.indexOf('\t')
+    if (tab < 0) continue
+    const entryPath = entry.slice(tab + 1)
+    if (entryPath === gitPath) {
+      const [mode, rawType, oid, sizeStr] = entry.slice(0, tab).trim().split(/\s+/)
+      if (rawType === 'tree' || mode === '040000') return {mode, type: 'tree', oid, size: 0}
+      if (rawType !== 'blob' || (mode !== '100644' && mode !== '100755')) {
+        return {mode, type: 'nonregular', oid, size: 0}
+      }
+      const size = Number(sizeStr)
+      if (!Number.isSafeInteger(size) || size < 0) return null
+      return {mode, type: 'blob', oid, size}
+    }
+    if (entryPath.startsWith(gitPath + '/')) sawChild = true
+  }
+  return sawChild ? {mode: '040000', type: 'tree', oid: null, size: 0} : null
 }
 
-async function readRevText(gitPath, rev, repoRoot, opts={}, batch) {
+async function readRevText(gitPath, revSha, revDisplay, repoRoot, opts={}, batch) {
   opts.signal?.throwIfAborted()
-  const info = await gitObjectInfo(rev, gitPath, repoRoot, opts.signal)
-  if (!info) throw Error(`Cannot read ${rev}:${gitPath}`)
-  if (info.type !== 'blob') throw Error('Expected a regular file up to 8 MiB')
-  if (info.size > maxFile) throw Error('Expected a regular file up to 8 MiB')
+  const info = await gitObjectInfo(revSha, gitPath, repoRoot, opts.signal)
+  if (!info) throw Error(`Cannot read ${revDisplay}:${gitPath}`)
+  if (info.type !== 'blob' || info.size > maxFile) throw Error('Expected a regular file up to 8 MiB')
   if (batch) {
     if (batch.remaining < info.size) throw Error('Batch exceeds 32 MiB. Narrow the file list.')
     batch.remaining -= info.size
   }
   let data
   try {
-    const res = await execFileAsync('git', ['--no-optional-locks', 'cat-file', '-p', `${rev}:${gitPath}`], {
+    const res = await execFileAsync('git', ['--no-optional-locks', 'cat-file', '-p', info.oid], {
       cwd: repoRoot,
       encoding: 'buffer',
       maxBuffer: maxFile + 1024,
@@ -197,7 +206,7 @@ async function readRevText(gitPath, rev, repoRoot, opts={}, batch) {
     data = res.stdout
   } catch (err) {
     if (err.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') throw Error('Expected a regular file up to 8 MiB')
-    throw Error(`Cannot read ${rev}:${gitPath}`)
+    throw Error(`Cannot read ${revDisplay}:${gitPath}`)
   }
   if (data.length > maxFile) throw Error('Expected a regular file up to 8 MiB')
   return formatBuffer(data, gitPath, opts)
@@ -227,17 +236,17 @@ async function revExists(rev, gitPath, repoRoot) {
   return Boolean(info && info.type === 'blob')
 }
 
-async function parseTarget(raw, rev, repoRoot) {
-  const m = /^(.+):(\d+[-:]\d+(?:,\d+[-:]\d+)*)$/.exec(raw)
+async function parseTarget(raw, revSha, repoRoot) {
+  const m = /^(.+):(\d+[-:]\d+(?:,\d+[-:]\d+)*)$/s.exec(raw)
   if (!m) {
-    const gitPath = rev ? normalizeGitPath(raw, repoRoot) : null
+    const gitPath = revSha ? normalizeGitPath(raw, repoRoot) : null
     return {path:raw,gitPath,ranges:null,label:raw,explicitRange:false}
   }
-  const literalExists = rev
-    ? await revExists(rev, normalizeGitPath(raw, repoRoot), repoRoot)
+  const literalExists = revSha
+    ? await revExists(revSha, normalizeGitPath(raw, repoRoot), repoRoot)
     : await stat(raw).then(st=>st.isFile()).catch(()=>false)
   if (literalExists) {
-    const gitPath = rev ? normalizeGitPath(raw, repoRoot) : null
+    const gitPath = revSha ? normalizeGitPath(raw, repoRoot) : null
     return {path:raw,gitPath,ranges:null,label:raw,explicitRange:false}
   }
   const ranges = m[2].split(',').map(seg=>{
@@ -245,7 +254,7 @@ async function parseTarget(raw, rev, repoRoot) {
     lines('',a,b)
     return [a,b]
   })
-  const gitPath = rev ? normalizeGitPath(m[1], repoRoot) : null
+  const gitPath = revSha ? normalizeGitPath(m[1], repoRoot) : null
   return {path:m[1],gitPath,ranges,label:raw,explicitRange:true}
 }
 
@@ -288,14 +297,14 @@ async function expandTargets(targets, allowDirs) {
   return out
 }
 
-async function expandRevTargets(targets, rev, repoRoot, allowDirs) {
-  if (!allowDirs) return targets.map(t => ({...t, label: `${rev}:${t.label}`}))
+async function expandRevTargets(targets, revSha, revDisplay, repoRoot, allowDirs) {
+  if (!allowDirs) return targets.map(t => ({...t, label: `${revDisplay}:${t.label}`}))
   const out = []
   for (const t of targets) {
     if (!t.explicitRange) {
-      const info = await gitObjectInfo(rev, t.gitPath, repoRoot)
+      const info = await gitObjectInfo(revSha, t.gitPath, repoRoot)
       if (info?.type === 'tree') {
-        const lsArgs = ['--no-optional-locks', 'ls-tree', '-r', '-z', rev]
+        const lsArgs = ['--no-optional-locks', '--literal-pathspecs', 'ls-tree', '--full-tree', '-r', '-z', revSha]
         if (t.gitPath) lsArgs.push('--', t.gitPath)
         const {stdout} = await execFileAsync('git', lsArgs, {cwd: repoRoot, encoding:'utf8', maxBuffer:8*1024*1024})
         const files = []
@@ -311,14 +320,14 @@ async function expandRevTargets(targets, rev, repoRoot, allowDirs) {
         }
         files.sort()
         for (const f of files) {
-          out.push({path:f,gitPath:f,ranges:null,label:`${rev}:${f}`,explicitRange:false,skipBinary:true})
+          out.push({path:f,gitPath:f,ranges:null,label:`${revDisplay}:${f}`,explicitRange:false,skipBinary:true})
           if (out.length > maxTargets)
             throw Error('Expanded file list exceeds 128 files; narrow the directory or path list')
         }
         continue
       }
     }
-    out.push({...t, label: `${rev}:${t.label}`})
+    out.push({...t, label: `${revDisplay}:${t.label}`})
     if (out.length > maxTargets)
       throw Error('Expanded file list exceeds 128 files; narrow the directory or path list')
   }
@@ -384,29 +393,31 @@ export async function auto(args,gather) {
     lines('',...baseOptions.range)
   }
   if (matchExpr!==undefined) grep('',matchExpr,{regex:useRegex,context})
-  let rev = null, repoRoot = null
+  let revSha = null, revDisplay = null, repoRoot = null
   if (values.rev !== undefined) {
     validateRev(values.rev)
     try {
-      await execFileAsync('git', ['--no-optional-locks', 'rev-parse', '--verify', '--end-of-options', `${values.rev}^{commit}`])
+      const {stdout: revOut} = await execFileAsync('git', ['--no-optional-locks', 'rev-parse', '--verify', '--end-of-options', `${values.rev}^{commit}`], {encoding:'utf8'})
+      revSha = revOut.trim()
     } catch {
       throw Error(`Unknown Git revision: ${values.rev}`)
     }
-    rev = values.rev
+    revDisplay = values.rev
     repoRoot = await resolveGitRoot()
   }
-  const parsed = await Promise.all(paths.map(p => parseTarget(p, rev, repoRoot)))
+  const parsed = await Promise.all(paths.map(p => parseTarget(p, revSha, repoRoot)))
   const allowDirs = matchExpr!==undefined || Boolean(values.outline)
-  const targets = rev
-    ? await expandRevTargets(parsed, rev, repoRoot, allowDirs)
+  const targets = revSha
+    ? await expandRevTargets(parsed, revSha, revDisplay, repoRoot, allowDirs)
     : await expandTargets(parsed, allowDirs)
   const policy = await budget()
   const concurrency = targets.length>=3 ? 3 : 1
   if (values.plan) {
     const {values:sizes,errors} = await gather(targets, async t => {
-      if (rev) {
-        const info = await gitObjectInfo(rev, t.gitPath, repoRoot)
-        if (!info || info.type !== 'blob') throw Error(`Cannot read ${rev}:${t.gitPath}`)
+      if (revSha) {
+        const info = await gitObjectInfo(revSha, t.gitPath, repoRoot)
+        if (!info) throw Error(`Cannot read ${revDisplay}:${t.gitPath}`)
+        if (info.type !== 'blob' || info.size > maxFile) throw Error('Expected a regular file up to 8 MiB')
         return info.size
       }
       return (await stat(t.path)).size
@@ -423,7 +434,7 @@ export async function auto(args,gather) {
     targets,
     t => {
       const opts = {...baseOptions,ranges:t.ranges??(baseOptions.range?[baseOptions.range]:null),skipBinary:Boolean(t.skipBinary)}
-      return rev ? readRevText(t.gitPath, rev, repoRoot, opts, batch) : readText(t.path, opts, batch)
+      return revSha ? readRevText(t.gitPath, revSha, revDisplay, repoRoot, opts, batch) : readText(t.path, opts, batch)
     },
     concurrency,
   )

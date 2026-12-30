@@ -430,3 +430,112 @@ test('compact atomically shrinks old bulky tool outputs for Responses and Anthro
   const eText = JSON.parse(await readFile(tp,'utf8')).items[0].output
   assert.equal(Buffer.from(eText,'utf8').toString('utf8'),eText)
 })
+
+test('v0.13.0 round-2 hardening: compact live-pathname recheck, rev SHA pinning, symlinks, newline paths, TS ambient outline', async t => {
+  const {fh} = await import('../tools.js')
+  assert.equal(
+    fh.outline('declare const buildId: string;\ndeclare function start(): void;', 'globals.d.ts'),
+    '1: declare const buildId: string;\n2: declare function start(): void;',
+  )
+
+  // Compact must preserve a newer transcript atomically renamed onto transcript.json during revalidation.
+  const fsPromises = await import('node:fs/promises')
+  const {syncBuiltinESMExports} = await import('node:module')
+  const {readdirSync, renameSync, writeFileSync: writeSync} = await import('node:fs')
+  const {compact} = await import('../compact.js')
+  const {home} = await setup(t)
+  const tp = join(home, 'transcript.json')
+  const origItems = [
+    {type:'function_call',name:'bash',call_id:'c1',arguments:'{}'},
+    {type:'function_call_output',call_id:'c1',output:'abcdef'.repeat(5000)},
+  ]
+  writeSync(tp, JSON.stringify({items:origItems}), {mode:0o600})
+  const newerItem = {type:'message',role:'user',content:[{type:'input_text',text:'keep-me'}]}
+  const replacement = join(home, 'writer.tmp')
+  writeSync(replacement, JSON.stringify({items:[...origItems, newerItem]}), {mode:0o600})
+
+  const origOpen = fsPromises.default.open
+  const priorSession = process.env.FREEHAND_SESSION
+  process.env.FREEHAND_SESSION = home
+  let opens = 0
+  let saved = false
+  fsPromises.default.open = async (...args) => {
+    const handle = await origOpen(...args)
+    if (args[0] === tp && ++opens === 2) {
+      const read = handle.readFile.bind(handle)
+      handle.readFile = async (...rArgs) => {
+        renameSync(replacement, tp)
+        saved = true
+        return read(...rArgs)
+      }
+    }
+    return handle
+  }
+  syncBuiltinESMExports()
+  try {
+    await assert.rejects(() => compact(['--keep-last', '0']), /changed|retry/i)
+    assert.ok(saved)
+    assert.deepEqual(JSON.parse(await readFile(tp, 'utf8')).items.at(-1), newerItem)
+    assert.deepEqual(readdirSync(home).sort(), ['.state', 'config.json', 'transcript.json'])
+  } finally {
+    fsPromises.default.open = origOpen
+    syncBuiltinESMExports()
+    if (priorSession === undefined) delete process.env.FREEHAND_SESSION
+    else process.env.FREEHAND_SESSION = priorSession
+  }
+
+  // Git --rev: explicit symlink rejection, spaces/newlines in tracked paths, and immutable SHA pinning.
+  const {execFileSync, spawnSync} = await import('node:child_process')
+  const {symlinkSync, chmodSync} = await import('node:fs')
+  const {cwd} = await setup(t)
+  const gitBin = execFileSync('sh', ['-c', 'command -v git'], {encoding:'utf8'}).trim()
+  const gitEnv = {HOME:cwd, PATH:process.env.PATH, GIT_CONFIG_NOSYSTEM:'1'}
+  const git = (...a) => execFileSync(gitBin, a, {cwd, env:gitEnv, encoding:'utf8'}).trim()
+  git('init', '-q')
+  const commit = () => {
+    git('add', '.')
+    git('-c', 'user.name=Test', '-c', 'user.email=t@example.invalid', 'commit', '-qm', 'fixture')
+    return git('rev-parse', 'HEAD')
+  }
+  writeSync(join(cwd, 'payload.js'), 'const initial = 1;\n')
+  writeSync(join(cwd, 'with space.txt'), 'space\n')
+  writeSync(join(cwd, 'with\nnewline.txt'), 'newline\n')
+  symlinkSync('payload.js', join(cwd, 'link.js'))
+  const oldSha = commit()
+  writeSync(join(cwd, 'payload.js'), 'const moved = 2;\n')
+  const newSha = commit()
+  git('update-ref', 'refs/heads/read-target', oldSha)
+
+  const cliPath = join(import.meta.dirname, '..', 'cli.js')
+  const runAuto = (args, extra={}) => {
+    const r = spawnSync(process.execPath, [cliPath, 'auto', ...args], {cwd, env:{...gitEnv, ...extra}, encoding:'utf8', timeout:15000})
+    assert.ifError(r.error)
+    assert.equal(r.status, 0, r.stderr)
+    return JSON.parse(r.stdout)
+  }
+
+  const mixed = runAuto(['--rev', 'HEAD', '--', 'payload.js', 'link.js'])
+  assert.equal(mixed.values[0], 'const moved = 2;\n')
+  assert.ok(mixed.errors[1], 'explicit symlink must error')
+
+  const special = runAuto(['--rev', 'HEAD', '--', 'with space.txt', 'with\nnewline.txt'])
+  assert.deepEqual(special, {values:['space\n', 'newline\n'], errors:{}})
+
+  const wrapperDir = join(cwd, 'git-wrap')
+  await mkdir(wrapperDir)
+  const wrapper = join(wrapperDir, 'git')
+  writeSync(wrapper, `#!${process.execPath}
+const {execFileSync, spawnSync} = require('node:child_process')
+const git = ${JSON.stringify(gitBin)}, args = process.argv.slice(2)
+if (args.includes('cat-file') && args.includes('-p')) {
+  execFileSync(git, ['update-ref', 'refs/heads/read-target', ${JSON.stringify(newSha)}])
+}
+const child = spawnSync(git, args, {stdio:'inherit'})
+if (child.error) throw child.error
+process.exitCode = child.status ?? 1
+`)
+  chmodSync(wrapper, 0o700)
+  const pinned = runAuto(['--rev', 'read-target', '--', 'payload.js'], {PATH:`${wrapperDir}:${process.env.PATH}`})
+  assert.equal(git('rev-parse', 'read-target'), newSha)
+  assert.deepEqual(pinned, {values:['const initial = 1;\n'], errors:{}})
+})

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
-import { constants } from 'node:fs'
-import { lstat, open, rename, unlink, writeFile } from 'node:fs/promises'
+import { constants, lstatSync, renameSync, unlinkSync } from 'node:fs'
+import { lstat, open, writeFile } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
 import { parseArgs } from 'node:util'
 
@@ -79,7 +79,12 @@ export async function compact(args = []) {
     throw Error('Invalid FREEHAND_SESSION directory')
 
   const path = join(home, 'transcript.json')
+  const origLstat = lstatSync(path, {bigint: true})
+  if (!origLstat.isFile() || origLstat.nlink !== 1n || origLstat.uid !== BigInt(process.getuid()))
+    throw Error('Invalid transcript.json')
   const {info: origInfo, rawBuf, hash: origHash} = await readTranscript(path)
+  if (BigInt(origInfo.ino) !== origLstat.ino || BigInt(origInfo.size) !== origLstat.size)
+    throw Error('transcript.json changed during compaction; retry when idle')
 
   const doc = JSON.parse(rawBuf.toString('utf8'))
   const isWrapped = Boolean(doc && typeof doc === 'object' && !Array.isArray(doc) && Array.isArray(doc.items))
@@ -122,9 +127,30 @@ export async function compact(args = []) {
       if (current.info.ino !== origInfo.ino || current.info.size !== origInfo.size || current.hash !== origHash) {
         throw Error('transcript.json changed during compaction; retry when idle')
       }
-      await rename(tmp, path)
+      // Synchronous check-and-replace with no async yields before renameSync.
+      let writerBusy = false
+      try {
+        lstatSync(join(home, 'transcript.json.tmp'))
+        writerBusy = true
+      } catch (e) {
+        if (e?.code !== 'ENOENT') throw e
+      }
+      if (writerBusy) throw Error('transcript.json changed during compaction; retry when idle')
+      const live = lstatSync(path, {bigint: true})
+      if (
+        !live.isFile() ||
+        live.nlink !== 1n ||
+        live.uid !== BigInt(process.getuid()) ||
+        live.ino !== origLstat.ino ||
+        live.size !== origLstat.size ||
+        live.mtimeNs !== origLstat.mtimeNs ||
+        live.ctimeNs !== origLstat.ctimeNs
+      ) {
+        throw Error('transcript.json changed during compaction; retry when idle')
+      }
+      renameSync(tmp, path)
     } catch (err) {
-      await unlink(tmp).catch(() => {})
+      try { unlinkSync(tmp) } catch {}
       throw err
     }
   }
